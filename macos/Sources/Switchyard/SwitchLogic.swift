@@ -108,8 +108,16 @@ struct ShowEcho {
     }
 
     private var locals: [Local] = []
+    // An older request can arrive after the reply for the most recent switch has been consumed.
+    private var latestContextId: String?
+
+    mutating func supersede() {
+        latestContextId = nil
+    }
 
     mutating func recordLocal(contextId: String, raised: Set<String>, at: Date) {
+        locals.removeAll { at.timeIntervalSince($0.at) > Self.window }
+        latestContextId = contextId
         locals.append(Local(contextId: contextId, raised: raised, at: at))
     }
 
@@ -121,7 +129,7 @@ struct ShowEcho {
         }
         let local = locals.remove(at: index)
         // A newer local switch went somewhere else: applying this one would flip the screen back and forth.
-        if let newest = locals.last, newest.at > local.at, newest.contextId != contextId { return .skip }
+        if latestContextId != contextId { return .skip }
         return .apply(raise: windowKeys.filter { !local.raised.contains($0) })
     }
 }

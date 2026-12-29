@@ -115,7 +115,7 @@ actor WindowLayer {
         let raws = withOtherDesktops(apps.flatMap { lastRaws[$0.pid] ?? [] }, livePids: livePids)
         let browserByWindow = matchBrowsers(raws: raws, browserWindows: browserWindows)
 
-        var taken = Set<String>()
+        var taken = Set(raws.compactMap { keys[$0.id] })
         var result: [ManagedWindow] = []
         var liveKeys: [ElementID: String] = [:]
         for (i, raw) in raws.enumerated() {
@@ -316,11 +316,12 @@ actor WindowLayer {
         return now.timeIntervalSince(mark) * 1000
     }
 
-    func restoreAll() async {
+    @discardableResult
+    func restoreAll() async -> Int {
         let screens = await MainActor.run { currentScreenFrames() }
         for (id, rec) in hidden { restore(id, rec, screens: screens) }
-        hidden.removeAll()
         persist()
+        return hidden.count
     }
 
     /// Bring back windows a previous run left off-screen. Windows this run has hidden are left alone.
@@ -333,8 +334,9 @@ actor WindowLayer {
         for raw in raws where hidden[raw.id] == nil && FrameMath.isParked(origin: (raw.frame.x, raw.frame.y), screens: screens) {
             let match = records.first { $0.pid == raw.pid && $0.title == raw.title }
             let target = match?.frame ?? Rect(x: 80, y: 80, width: raw.frame.width, height: raw.frame.height)
-            move(raw.id.element, to: FrameMath.restorableFrame(target, screens: screens), resize: match != nil)
-            restored += 1
+            let moved = move(raw.id.element, to: FrameMath.restorableFrame(target, screens: screens), resize: match != nil)
+            if moved { restored += 1 }
+            else if let match { hidden[raw.id] = match }
         }
         persist()
         if restored > 0 { Log.windows.notice("recovered \(restored, privacy: .public) stranded windows") }
@@ -366,14 +368,15 @@ actor WindowLayer {
 
     private func restore(_ id: ElementID, _ rec: HiddenRecord, screens: [Rect]) {
         let target = FrameMath.restorableFrame(rec.frame, screens: screens)
-        move(id.element, to: target, resize: FrameMath.needsResize(saved: rec.frame, target: target))
-        hidden[id] = nil
+        let moved = move(id.element, to: target, resize: FrameMath.needsResize(saved: rec.frame, target: target))
+        hidden[id] = HiddenRecords.afterRestore(rec, moved: moved)
     }
 
-    private func move(_ el: AXUIElement, to f: Rect, resize: Bool) {
+    private func move(_ el: AXUIElement, to f: Rect, resize: Bool) -> Bool {
         let moved = AX.setPosition(el, x: f.x, y: f.y)
         if resize { AX.setSize(el, width: f.width, height: f.height) }
         if !moved { Log.windows.error("could not move a window back on-screen") }
+        return moved
     }
 
     private func persist() { store.save(Array(hidden.values)) }
@@ -429,11 +432,5 @@ actor WindowLayer {
         persist()
         await raise([w])
         return true
-    }
-
-    /// Closes a non-browser window by pressing its close button.
-    func close(_ w: ManagedWindow) -> Bool {
-        guard let button = AX.element(w.id.element, kAXCloseButtonAttribute as String) else { return false }
-        return AX.perform(button, kAXPressAction as String)
     }
 }

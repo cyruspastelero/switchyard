@@ -264,8 +264,8 @@ final class DesktopTests: XCTestCase {
 
     func test_the_failure_summary_names_moved_and_failed_windows() {
         let text = CarryReport.summary(moved: 7, failed: [("k1", "no grab point"), ("k2", "window did not move")], leftOver: 0)
-        XCTAssertEqual(text, "moved 7, could not move 2: k1: no grab point; k2: window did not move")
-        XCTAssertEqual(CarryReport.summary(moved: 30, failed: [], leftOver: 3), "moved 30, 3 left to sort (limit reached)")
+        XCTAssertEqual(text, "Moved 7. Could not move 2. no grab point, window did not move")
+        XCTAssertEqual(CarryReport.summary(moved: 30, failed: [], leftOver: 3), "Moved 30. 3 left to sort (limit reached)")
         XCTAssertNil(CarryReport.summary(moved: 2, failed: [], leftOver: 0))
     }
 

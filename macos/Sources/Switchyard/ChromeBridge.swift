@@ -79,11 +79,15 @@ enum ChromeBridge {
         }
     }
 
-    static func closeTab(pid: pid_t, windowId: String, tabId: String) async throws {
+    static func closeTab(pid: pid_t, windowId: String, tabId: String, expectedURL: String) async throws {
         try await run(pid: pid, timeout: commandTimeout) { s in
             let w = try s.window(in: try s.windows(), id: windowId)
             guard let tabs = try s.get(w, "tabs") as? SBElementArray, let n = Int(tabId),
                   let tab = tabs.object(withID: n) as? SBObject else { throw BrowserError.unsupported("tab not found") }
+            let current = try s.get(tab, "URL") as? String
+            guard BrowserURL.canClose(expected: [expectedURL], current: current.map { [$0] }) else {
+                throw BrowserError.unsupported("The tab changed. It was left open.")
+            }
             try s.close(tab)
         }
     }
@@ -100,9 +104,14 @@ enum ChromeBridge {
         }
     }
 
-    static func closeWindow(pid: pid_t, windowId: String) async throws {
+    static func closeWindow(pid: pid_t, windowId: String, expectedURLs: [String]) async throws {
         try await run(pid: pid, timeout: commandTimeout) { s in
-            try s.close(try s.window(in: try s.windows(), id: windowId))
+            let window = try s.window(in: try s.windows(), id: windowId)
+            guard let tabs = try s.get(window, "tabs") as? SBElementArray,
+                  BrowserURL.canClose(expected: expectedURLs, current: try s.get(tabs, "URL") as? [String]) else {
+                throw BrowserError.unsupported("The tabs changed. The window was left open.")
+            }
+            try s.close(window)
         }
     }
 

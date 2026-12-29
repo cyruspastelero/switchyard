@@ -68,7 +68,7 @@ final class ReliabilityTests: XCTestCase {
         XCTAssertEqual(MenuStatus.lines(serverProblem: nil, trusted: false, contextCount: 2),
                        ["Windows can't be moved yet", "Allow Switchyard under Privacy & Security › Accessibility"])
         XCTAssertEqual(MenuStatus.lines(serverProblem: nil, trusted: true, contextCount: 0),
-                       ["No contexts yet", "Start Claude Code in a project folder and it appears here"])
+                       ["No contexts yet", "Choose New context in the dashboard or start Claude Code in a project folder."])
         XCTAssertEqual(MenuStatus.lines(serverProblem: nil, trusted: true, contextCount: 3), [])
     }
 }

@@ -48,8 +48,17 @@ struct WindowSnapshot: Codable, Equatable {
 
     init(key: String, app: String, bundleId: String, pid: Int32, title: String, document: String?, browser: BrowserBlock?,
          desktop: Int? = nil, tabTitles: [String]? = nil) {
-        self.key = key; self.app = app; self.bundleId = bundleId; self.pid = pid; self.title = title
-        self.document = document; self.browser = browser; self.desktop = desktop; self.tabTitles = tabTitles
+        self.key = key
+        self.app = SnapshotLimits.text(app)
+        self.bundleId = bundleId
+        self.pid = pid
+        self.title = SnapshotLimits.text(title)
+        self.document = document.flatMap { $0.utf16.count <= 4096 ? $0 : nil }
+        self.browser = browser.flatMap(SnapshotLimits.browser)
+        self.desktop = desktop.flatMap { (1...16).contains($0) ? $0 : nil }
+        self.tabTitles = tabTitles.flatMap { titles in
+            titles.count <= 200 && titles.allSatisfy { $0.utf16.count <= 1024 } ? titles : nil
+        }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -104,7 +113,15 @@ struct SnapshotBody: Codable, Equatable {
     private enum CodingKeys: String, CodingKey { case windows, desktops, canCarry }
 
     init(windows: [WindowSnapshot], desktops: DesktopsInfo? = nil, canCarry: Bool = true) {
-        self.windows = windows; self.desktops = desktops; self.canCarry = canCarry
+        var seen = Set<String>()
+        var accepted: [WindowSnapshot] = []
+        for window in windows where SnapshotLimits.valid(window) && seen.insert(window.key).inserted {
+            accepted.append(window)
+            if accepted.count == 500 { break }
+        }
+        self.windows = accepted
+        self.desktops = desktops
+        self.canCarry = canCarry
     }
 
     func encode(to encoder: Encoder) throws {
@@ -207,6 +224,7 @@ struct ContextsResponse: Decodable, Equatable {
     let autoTidy: Bool
     /// Sorted windows on the wrong desktop.
     let toSort: Int
+    var sortCount: Int { desktopMode ? toSort + unsortedToMove : 0 }
     /// True when the server uses real desktops.
     let desktopMode: Bool
     /// Names of the saved layout presets, for the "Layout N" default name.

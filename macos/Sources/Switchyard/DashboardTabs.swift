@@ -35,7 +35,7 @@ enum DashboardTabs {
         let plan = plan(tabs, server: server)
         guard let keep = plan.keep else { await MainActor.run { _ = NSWorkspace.shared.open(server) }; return }
         for t in plan.close {
-            do { try await ChromeBridge.closeTab(pid: t.pid, windowId: t.windowId, tabId: t.tabId) } catch {
+            do { try await ChromeBridge.closeTab(pid: t.pid, windowId: t.windowId, tabId: t.tabId, expectedURL: t.url) } catch {
                 Log.browser.error("closing a duplicate dashboard tab failed: \(error.localizedDescription, privacy: .public)")
             }
         }

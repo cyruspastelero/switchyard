@@ -91,6 +91,26 @@ final class SwitchSpeedTests: XCTestCase {
         XCTAssertEqual(echo.decide(contextId: "b", focus: true, windowKeys: ["b1"], now: now.addingTimeInterval(0.2)), .apply(raise: []))
     }
 
+    func test_a_late_reply_cannot_reverse_a_newer_switch_after_its_reply_arrived() {
+        let now = Date()
+        var echo = ShowEcho()
+        echo.recordLocal(contextId: "a", raised: ["a1"], at: now)
+        echo.recordLocal(contextId: "b", raised: ["b1"], at: now.addingTimeInterval(0.1))
+        XCTAssertEqual(echo.decide(contextId: "b", focus: true, windowKeys: ["b1"], now: now.addingTimeInterval(0.2)), .apply(raise: []))
+        XCTAssertEqual(echo.decide(contextId: "a", focus: true, windowKeys: ["a1"], now: now.addingTimeInterval(0.3)), .skip)
+        XCTAssertEqual(echo.decide(contextId: "a", focus: true, windowKeys: ["a1"], now: now.addingTimeInterval(0.4)), .apply(raise: ["a1"]))
+    }
+
+    func test_show_all_cancels_earlier_switches_without_blocking_later_ones() {
+        let now = Date()
+        var echo = ShowEcho()
+        echo.recordLocal(contextId: "a", raised: ["a1"], at: now)
+        echo.supersede()
+        XCTAssertEqual(echo.decide(contextId: "a", focus: true, windowKeys: ["a1"], now: now.addingTimeInterval(0.1)), .skip)
+        echo.recordLocal(contextId: "a", raised: ["a1"], at: now.addingTimeInterval(0.2))
+        XCTAssertEqual(echo.decide(contextId: "a", focus: true, windowKeys: ["a1"], now: now.addingTimeInterval(0.3)), .apply(raise: []))
+    }
+
     func test_a_show_that_is_not_an_echo_raises_everything_it_lists() {
         let now = Date()
         var echo = ShowEcho()

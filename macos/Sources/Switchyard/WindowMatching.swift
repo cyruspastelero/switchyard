@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct AXWindowInfo: Equatable {
@@ -65,8 +66,8 @@ enum WindowKeys {
     /// time (a terminal running an agent retitles itself every second), so they are only the fallback.
     static func make(bundleId: String, pid: Int32, windowNumber: UInt32?, title: String, document: String?,
                      taken: Set<String>) -> String {
-        if let n = windowNumber { return "\(bundleId)|w\(pid).\(n)" }
-        let base = "\(bundleId)|\(title)|\(document ?? "")"
+        let raw = windowNumber.map { "\(bundleId)|w\(pid).\($0)" } ?? "\(bundleId)|\(title)|\(document ?? "")"
+        let base = raw.utf16.count <= 500 ? raw : "window-" + SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
         guard taken.contains(base) else { return base }
         var n = 2
         while taken.contains("\(base)#\(n)") { n += 1 }

@@ -62,6 +62,10 @@ enum PrivateFile {
 }
 
 enum HiddenRecords {
+    static func afterRestore(_ record: HiddenRecord, moved: Bool) -> HiddenRecord? {
+        moved ? nil : record
+    }
+
     /// A hidden window that is not listed right now may sit on another macOS desktop, or its app may be busy.
     /// Forget it only when its app has quit; otherwise it could never be brought back.
     static func surviving<K: Hashable>(_ hidden: [K: HiddenRecord], listed: Set<K>, runningPids: Set<Int32>) -> [K: HiddenRecord] {
