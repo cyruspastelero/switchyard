@@ -88,6 +88,7 @@ describe('planning a desktop action', () => {
   const snap: Snapshot = { windows: [], desktops: { count: 6, active: 2, list }, canCarry: true };
 
   it('close_sends_the_space_it_saw_so_the_app_can_check_it', () => {
+    expect(() => planDesktopAction({ type: 'close', number: 3, spaceCheck: 99 }, snap, [], 6)).toThrow(/changed/i);
     expect(planDesktopAction({ type: 'close', number: 3 }, snap, [], 6)).toEqual({ type: 'closeDesktop', number: 3, spaceCheck: 103 });
   });
 

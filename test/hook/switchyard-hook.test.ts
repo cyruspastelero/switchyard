@@ -52,7 +52,7 @@ afterAll(() => {
 });
 
 function runHook(stdin: string, env: Record<string, string> = {}): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const child = execFile(
       'node',
       [HOOK_SCRIPT],
@@ -66,6 +66,7 @@ function runHook(stdin: string, env: Record<string, string> = {}): Promise<{ std
         timeout: 5000,
       },
       (error, stdout, stderr) => {
+        if (error) return reject(error);
         resolve({ stdout: stdout ?? '', stderr: stderr ?? '' });
       },
     );
@@ -109,6 +110,25 @@ describe('hook — event posting', () => {
     expect(JSON.parse(stored.tool_input)).toEqual({ message: 'Claude is waiting for your input', notification_type: 'idle_prompt' });
   });
 
+  it('uses_the_reported_working_folder_and_keeps_a_short_tool_result', async () => {
+    await runHook(JSON.stringify({
+      session_id: 'hook-result', hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: tmpDir,
+      tool_response: { stdout: 'Tests passed', private_field: 'omit this' },
+    }));
+    const events = await (await f(BASE + '/api/events?agent_id=hook-result%3Amain')).json();
+    expect(JSON.parse(events[0].tool_output)).toEqual({ preview: 'Tests passed' });
+    const agents = await (await f(BASE + '/api/agents')).json();
+    expect(agents.find((a: { id: string }) => a.id === 'hook-result:main')?.cwd).toBe(tmpDir);
+  });
+
+  it('reports_a_tool_failure_without_a_tool_response', async () => {
+    await runHook(JSON.stringify({
+      session_id: 'hook-failed', hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', error: 'Command failed',
+    }));
+    const events = await (await f(BASE + '/api/events?agent_id=hook-failed%3Amain')).json();
+    expect(JSON.parse(events[0].tool_output)).toEqual({ is_error: true, error: 'Command failed' });
+  });
+
   it('handles subagent events', async () => {
     await runHook(
       JSON.stringify({
@@ -125,7 +145,7 @@ describe('hook — event posting', () => {
 });
 
 describe('hook — instruction delivery', () => {
-  it('receives pending instructions via stderr on PreToolUse', async () => {
+  it('delivers_instructions_as_async_hook_context_without_changing_tool_permissions', async () => {
     // Create an instruction (authed)
     await f(`${BASE}/api/instructions`, {
       method: 'POST',
@@ -136,7 +156,7 @@ describe('hook — instruction delivery', () => {
       }),
     });
 
-    const { stderr } = await runHook(
+    const { stdout, stderr } = await runHook(
       JSON.stringify({
         tool_name: 'Bash',
         tool_input: { command: 'npm test' },
@@ -146,8 +166,10 @@ describe('hook — instruction delivery', () => {
       { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse' },
     );
 
-    expect(stderr).toContain('[Switchyard]');
-    expect(stderr).toContain('Switch to tests');
+    expect(stderr).toBe('');
+    expect(JSON.parse(stdout)).toEqual({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: '[Switchyard] Switch to tests' },
+    });
   });
 
   it('does not fetch instructions on PostToolUse', async () => {
@@ -160,7 +182,7 @@ describe('hook — instruction delivery', () => {
       }),
     });
 
-    const { stderr } = await runHook(
+    const { stdout, stderr } = await runHook(
       JSON.stringify({
         tool_name: 'Bash',
         session_id: 'hook-test-sess',
@@ -170,6 +192,7 @@ describe('hook — instruction delivery', () => {
     );
 
     expect(stderr).not.toContain('Should not appear');
+    expect(stdout).toBe('');
   });
 });
 

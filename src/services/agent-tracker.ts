@@ -7,6 +7,7 @@ import {
   updateAgent,
 } from "../db.ts";
 import { eventBus } from "./event-bus.ts";
+import { isTurnEnd } from "../tool-calls.ts";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -175,7 +176,7 @@ class AgentTracker {
       session_id: sessionId,
       agent_id: event.agent_id ?? "main",
       name,  // null preserves existing name via COALESCE
-      status: "active",
+      status: isTurnEnd(event.event_type) ? "idle" : "active",
       cwd,
       model,
       current_mission_id: event.mission_id ?? null,

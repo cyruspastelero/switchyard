@@ -24,7 +24,7 @@ const aral = { id: 'a', name: 'aral', key: 2 };
 const me = { id: 'm', name: 'switchyard', key: 1 };
 
 describe('desktop select on a card', () => {
-  it('lists_each_own_desktop_up_to_nine_and_names_who_would_swap', () => {
+  it('lists_each_dedicated_desktop_and_names_who_would_swap', () => {
     const options = logic.keyOptions([me, aral], me, 4);
     expect(options).toEqual([
       { value: '1', label: 'Desktop 1 · ⌥1' },
@@ -34,8 +34,11 @@ describe('desktop select on a card', () => {
     ]);
   });
 
-  it('never_offers_more_than_nine_and_keeps_a_current_key_on_the_shared_desktop', () => {
-    expect(logic.keyOptions([me], me, 16).filter((o) => o.value).length).toBe(9);
+  it('offers_all_fifteen_destinations_and_keeps_a_current_key_on_the_shared_desktop', () => {
+    expect(logic.keyOptions([me], me, 16).filter((o) => o.value).length).toBe(15);
+    const ten = { id: 't', name: 'ten', key: null, desktop: 10, desktopShared: false };
+    expect(logic.keyOptions([me, ten], me, 16)[9]).toEqual({ value: '10', label: 'Desktop 10 (ten — swaps)' });
+    expect(logic.keyDoneText('ten', 10, 16)).toBe('ten is now Desktop 10');
     const seven = { id: 's', name: 's', key: 7 };
     expect(logic.keyOptions([seven], seven, 4).map((o) => o.label)).toEqual([
       'Desktop 1 · ⌥1', 'Desktop 2 · ⌥2', 'Desktop 3 · ⌥3', '⌥7 · shared desktop', 'No desktop (shared)',
@@ -120,9 +123,9 @@ describe('dragging a project from one desktop tile to another', () => {
     expect(logic.swapTarget(me, row(4))).toEqual({ ok: true, note: 'Move switchyard here' });
   });
 
-  it('refuses_its_own_desktop_the_shared_one_and_desktops_past_nine', () => {
+  it('only_refuses_its_own_and_the_shared_desktop', () => {
     expect(logic.swapTarget(me, row(1, [me]))).toEqual({ ok: false, note: 'Already on Desktop 1' });
     expect(logic.swapTarget(me, row(6, [], true))).toEqual({ ok: false, note: 'The shared desktop holds no project' });
-    expect(logic.swapTarget(me, row(10))).toEqual({ ok: false, note: 'Only Desktops 1–9 have a ⌥ key' });
+    expect(logic.swapTarget(me, row(10))).toEqual({ ok: true, note: 'Move switchyard here' });
   });
 });

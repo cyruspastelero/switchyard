@@ -1,5 +1,6 @@
 // Usage statistics for the dashboard: live events plus the daily totals kept after events are purged.
 
+import { TOOL_CALL_SQL } from "./tool-calls.ts";
 import { readEnv } from "./paths.ts";
 import { EVENT_RETENTION_DAYS, getDb } from "./db-connection.ts";
 
@@ -62,7 +63,7 @@ interface UsageStats {
 const stmtToolUsageFiltered = db.prepare(`
   SELECT tool_name, COUNT(*) AS count
   FROM events
-  WHERE tool_name IS NOT NULL AND tool_name != '' AND timestamp >= @since
+  WHERE ${TOOL_CALL_SQL} AND timestamp >= @since
   GROUP BY tool_name
   ORDER BY count DESC
   LIMIT 20
@@ -92,7 +93,7 @@ const stmtTotalSessionsFiltered = db.prepare(`
 
 const stmtUniqueToolsFiltered = db.prepare(`
   SELECT COUNT(DISTINCT tool_name) AS total FROM events
-  WHERE tool_name IS NOT NULL AND tool_name != '' AND timestamp >= @since
+  WHERE ${TOOL_CALL_SQL} AND timestamp >= @since
 `);
 
 const stmtUniqueAgentsFiltered = db.prepare(`
@@ -104,7 +105,7 @@ const stmtSessionCostsFiltered = db.prepare(`
   SELECT
     session_id,
     COUNT(DISTINCT agent_id) AS agent_count,
-    SUM(CASE WHEN tool_name IS NOT NULL AND tool_name != '' THEN 1 ELSE 0 END) AS tool_calls,
+    SUM(CASE WHEN ${TOOL_CALL_SQL} THEN 1 ELSE 0 END) AS tool_calls,
     MIN(timestamp) AS first_event,
     MAX(timestamp) AS last_event
   FROM events
@@ -118,7 +119,7 @@ const stmtSessionCostsFiltered = db.prepare(`
 const stmtDailyCostsFromEvents = db.prepare(`
   SELECT
     strftime('%Y-%m-%d', timestamp) AS date,
-    SUM(CASE WHEN tool_name IS NOT NULL AND tool_name != '' THEN 1 ELSE 0 END) AS tool_calls,
+    SUM(CASE WHEN ${TOOL_CALL_SQL} THEN 1 ELSE 0 END) AS tool_calls,
     COUNT(*) AS total_events,
     COUNT(DISTINCT session_id) AS sessions
   FROM events
@@ -238,7 +239,7 @@ export function getAgentUsageStats(agentId: string, hoursBack = 24): UsageStats 
   const toolUsage = db.prepare(`
     SELECT tool_name, COUNT(*) AS count
     FROM events
-    WHERE tool_name IS NOT NULL AND tool_name != '' AND agent_id = @agentId AND timestamp >= @since
+    WHERE ${TOOL_CALL_SQL} AND agent_id = @agentId AND timestamp >= @since
     GROUP BY tool_name ORDER BY count DESC LIMIT 20
   `).all({ agentId, since }) as ToolUsageStat[];
 
@@ -254,11 +255,11 @@ export function getAgentUsageStats(agentId: string, hoursBack = 24): UsageStats 
   ).get({ agentId, since }) as { total: number }).total;
 
   const totalToolCalls = (db.prepare(
-    `SELECT COUNT(*) AS total FROM events WHERE tool_name IS NOT NULL AND tool_name != '' AND agent_id = @agentId AND timestamp >= @since`
+    `SELECT COUNT(*) AS total FROM events WHERE ${TOOL_CALL_SQL} AND agent_id = @agentId AND timestamp >= @since`
   ).get({ agentId, since }) as { total: number }).total;
 
   const uniqueTools = (db.prepare(
-    `SELECT COUNT(DISTINCT tool_name) AS total FROM events WHERE tool_name IS NOT NULL AND tool_name != '' AND agent_id = @agentId AND timestamp >= @since`
+    `SELECT COUNT(DISTINCT tool_name) AS total FROM events WHERE ${TOOL_CALL_SQL} AND agent_id = @agentId AND timestamp >= @since`
   ).get({ agentId, since }) as { total: number }).total;
 
   const totalEstimatedCost = parseFloat((totalToolCalls * COST_PER_TOOL_CALL).toFixed(4));

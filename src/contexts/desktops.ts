@@ -2,6 +2,7 @@
 // Pure. Context key N goes to Desktop N; the last desktop is shared by unsorted windows and every key
 // that has no desktop of its own (keys 6–9 with six desktops). See docs/superpowers/specs/2026-11-22-contexts-design.md.
 
+import { positionOf } from './arrangements.ts';
 import type { Snapshot } from './types.ts';
 import type { LayoutSlot } from './layouts.ts';
 
@@ -22,6 +23,11 @@ export function desktopMode(snapshot: Snapshot | null): number | null {
   const desktops = snapshot?.desktops;
   if (!desktops || desktops.count < 2 || snapshot?.canCarry === false) return null;
   return desktops.count;
+}
+
+/** Active desktops change during a switch. Only a change of Space or display invalidates a destination. */
+export function desktopOrder(snapshot: Snapshot | null): string {
+  return snapshot?.desktops?.list?.map((d) => `${d.builtin ? 'L' : 'M'}${d.screen}/${d.space}`).join(',') ?? '';
 }
 
 /** Windows whose known desktop differs from their target. Windows without a target (unsorted) are never moved. */
@@ -80,7 +86,7 @@ export function windowTargets(rows: readonly KeyedRow[], assignments: Assignment
   const byId = new Map(rows.map((c) => [c.id, c]));
   for (const [key, a] of assignments) {
     const row = byId.get(a.contextId);
-    const desktop = row ? desktopFor(row.key, count) : null;
+    const desktop = row && !row.parked ? desktopFor(positionOf(row), count) : null;
     if (desktop !== null) targets.set(key, desktop);
   }
   return targets;
@@ -91,7 +97,7 @@ export function sweepMoves(rows: readonly KeyedRow[], assignments: Assignments, 
   if (count === null) return [];
   const known = new Set(rows.map((c) => c.id));
   const sorted = new Set([...assignments].filter(([, a]) => known.has(a.contextId)).map(([k]) => k));
-  const owned = new Set(rows.filter((c) => !c.parked).map((c) => desktopFor(c.key, count) as number));
+  const owned = new Set(rows.filter((c) => !c.parked).map((c) => desktopFor(positionOf(c), count) as number));
   return unsortedSweep(windows, sorted, owned, count);
 }
 
@@ -131,4 +137,32 @@ export function tidyPlan(
 export function desktopWindows(desktop: number, windows: readonly PlacedWindow[], hidden: ReadonlySet<string>): readonly TidyDesktop[] {
   const windowKeys = windows.filter((w) => w.desktop === desktop && !hidden.has(w.key)).map((w) => w.key);
   return windowKeys.length > 0 ? [{ desktop, windowKeys }] : [];
+}
+
+/** A drag can be undone before either the carry or its next snapshot finishes. A later move supersedes
+ * the earlier one, so an old acknowledgement must never erase the new destination. */
+export class PendingMoves {
+  private readonly moves = new Map<string, { seq: number; desktop: number; until: number; acked: boolean }>();
+
+  queued(seq: number, moves: readonly WindowMove[], now: number): void {
+    for (const m of moves) this.moves.set(m.windowKey, { seq, desktop: m.desktop, until: now + 120_000, acked: false });
+  }
+
+  ack(seq: number, ok: boolean, failed: readonly string[]): void {
+    for (const [key, move] of this.moves) {
+      if (move.seq !== seq) continue;
+      if (failed.includes(key) || (!ok && !failed.length)) this.moves.delete(key);
+      else move.acked = true;
+    }
+  }
+
+  snapshot(now: number): void {
+    for (const [key, move] of this.moves) if (move.acked || now >= move.until) this.moves.delete(key);
+  }
+
+  reset(): void { this.moves.clear(); }
+
+  destination(key: string): number | undefined {
+    return this.moves.get(key)?.desktop;
+  }
 }

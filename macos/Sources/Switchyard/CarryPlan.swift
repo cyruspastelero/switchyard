@@ -80,13 +80,15 @@ enum CarryRetry {
 enum CarryReport {
     /// The ack error and menu line, or nil when everything moved.
     static func summary(moved: Int, failed: [(key: String, reason: String)], leftOver: Int) -> String? {
-        var parts: [String] = []
+        guard !failed.isEmpty || leftOver > 0 else { return nil }
+        var parts = ["Moved \(moved)"]
         if !failed.isEmpty {
-            parts.append("could not move \(failed.count): " + failed.map { "\($0.key): \($0.reason)" }.joined(separator: "; "))
+            let reasons = Array(Set(failed.map(\.reason))).sorted().prefix(3)
+            parts.append("Could not move \(failed.count)")
+            parts.append(reasons.joined(separator: ", "))
         }
         if leftOver > 0 { parts.append("\(leftOver) left to sort (limit reached)") }
-        guard !parts.isEmpty else { return nil }
-        return (["moved \(moved)"] + parts).joined(separator: ", ")
+        return SnapshotLimits.text(parts.joined(separator: ". "))
     }
 }
 

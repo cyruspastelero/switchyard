@@ -51,6 +51,7 @@ final class AppModel: ObservableObject {
     private let switcher = SwitcherController()
     private var previousStatus: [String: String]?
     private var echo = ShowEcho()
+    private var localSwitch: Task<Void, Never>?
     /// Browser scripts run here one after another, so a slow one never delays a window command.
     private var slowLane: Task<Void, Never>?
     private var tasks: [Task<Void, Never>] = []
@@ -102,16 +103,23 @@ final class AppModel: ObservableObject {
             NSSound.beep()
             return
         }
-        act("Switch") {
+        if contexts.contains(where: { $0.id == contextId && $0.status == "parked" }) {
+            actionProblem = "Restore this context in the dashboard before switching."
+            NSSound.beep()
+            return
+        }
+        switchAction("Switch") {
             if self.trusted, let plan = LocalSwitch.plan(contexts: self.contexts, target: contextId) {
                 let signpost = Log.signposts.beginInterval("switch")
+                defer { Log.signposts.endInterval("switch", signpost) }
                 let start = Date()
-                self.activeContextId = contextId
                 var desktopMs = 0
                 if let number = plan.desktop { desktopMs = try await DesktopCommands(windows: self.windows).goTo(number) }
+                try Task.checkCancellation()
+                self.activeContextId = contextId
                 var timing = await self.windows.show(plan.sets, raise: plan.order, desktop: plan.desktop)
+                try Task.checkCancellation()
                 timing.desktopMs = Double(desktopMs)
-                Log.signposts.endInterval("switch", signpost)
                 self.echo.recordLocal(contextId: contextId, raised: Set(plan.order), at: Date())
                 SwitchLog.show(source: "local", trigger: trigger, start: start, timing: timing)
                 if let number = plan.desktop { self.watchBounce(target: number) }
@@ -193,7 +201,7 @@ final class AppModel: ObservableObject {
     /// The arrival HUD, the Undo state of this desktop, and a tidy that waited for the owner to come here.
     private func arrived() {
         guard desktopMode, sortProgress == nil, CarrySession.current == nil, let desktop = Spaces.activeDesktopNumber() else { return }
-        let here = contexts.filter { $0.desktop == desktop }
+        let here = contexts.filter { $0.desktop == desktop && $0.status != "parked" }
         let shared = here.contains(where: \.desktopShared)
         let owner = shared ? here.first { $0.id == activeContextId } : here.first
         let sharedDesktop = contexts.first(where: \.desktopShared)?.desktop ?? DesktopList.usableCount(Spaces.desktops())
@@ -212,8 +220,9 @@ final class AppModel: ObservableObject {
 
     /// Restores locally first (works with the server down), then tells the server so it stops re-hiding windows.
     func showAllWindows() {
-        act("Show all windows") {
+        switchAction("Show all windows") {
             await self.windows.restoreAll()
+            try Task.checkCancellation()
             self.activeContextId = nil
             self.snapshots.nudge()
             try await self.api.showAll()
@@ -235,13 +244,24 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// A previous shortcut can still be waiting for macOS to finish switching desktops.
+    private func switchAction(_ what: String, _ work: @escaping @MainActor () async throws -> Void) {
+        localSwitch?.cancel()
+        bounceGeneration += 1
+        echo.supersede()
+        localSwitch = act(what, work)
+    }
+
     /// Runs a menu or hotkey action. A failure is logged and stays visible in the menu; it is never silent.
-    private func act(_ what: String, _ work: @escaping @MainActor () async throws -> Void) {
+    @discardableResult
+    private func act(_ what: String, _ work: @escaping @MainActor () async throws -> Void) -> Task<Void, Never> {
         Task {
             do {
+                try Task.checkCancellation()
                 try await work()
-                actionProblem = nil
+                if !Task.isCancelled { actionProblem = nil }
             } catch {
+                if Task.isCancelled { return }
                 actionProblem = "\(what) failed: \(Self.plain(error))"
                 Log.app.error("\(what, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             }
@@ -318,7 +338,7 @@ final class AppModel: ObservableObject {
         unsorted = r.unsorted
         desktopMode = r.desktopMode
         layoutNames = r.layoutNames
-        toSortCount = r.desktopMode ? r.toSort : 0
+        toSortCount = r.sortCount
         let current = Dictionary(r.contexts.map { ($0.id, $0.status) }, uniquingKeysWith: { a, _ in a })
         if let before = previousStatus {
             for c in r.contexts where c.status == "waiting" && before[c.id] != "waiting" {

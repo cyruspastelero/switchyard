@@ -12,7 +12,7 @@ enum CommandError: Error, LocalizedError {
         switch self {
         case .unknownType(let t): return "unknown command type '\(t)'"
         case .missing(let f): return "command is missing '\(f)'"
-        case .windowNotFound(let k): return "window not found: \(k)"
+        case .windowNotFound: return "Window not found. It may have closed."
         case .notBrowserWindow: return "window is not a Chrome or Arc window"
         case .unsupported(let m): return m
         }
@@ -51,7 +51,10 @@ struct CommandRunner {
     func execute(_ cmd: AppCommand, raise: [String] = []) async throws {
         switch cmd.type {
         case "show": try await show(cmd, raise: raise)
-        case "showAll": await windows.restoreAll()
+        case "showAll":
+            if await windows.restoreAll() > 0 {
+                throw CommandError.unsupported("Some windows could not come back. Try Show all windows again.")
+            }
         case "moveWindows": try await moveWindows(cmd)
         case "splitTabs": try await splitTabs(cmd)
         case "tidy": await tidy(cmd)
@@ -144,13 +147,9 @@ struct CommandRunner {
     }
 
     private func closeWindow(_ cmd: AppCommand) async throws {
-        guard let key = cmd.windowKey else { throw CommandError.missing("windowKey") }
-        guard let w = await windows.window(forKey: key) else { throw CommandError.windowNotFound(key) }
-        if let kind = BrowserKind(rawValue: w.bundleId), let b = w.browser {
-            try await browsers.closeWindow(kind, pid: w.pid, windowId: b.windowId)
-        } else if await !windows.close(w) {
-            throw CommandError.unsupported("window has no close button")
-        }
+        guard !cmd.urls.isEmpty else { throw CommandError.missing("saved URLs") }
+        let (kind, pid, id) = try await browserTarget(cmd)
+        try await browsers.closeWindow(kind, pid: pid, windowId: id, expectedURLs: cmd.urls)
     }
 
     /// Goes to the window's desktop if it is on another one, then un-hides, raises and focuses it.
@@ -170,9 +169,10 @@ struct CommandRunner {
     }
 
     private func closeTab(_ cmd: AppCommand) async throws {
+        guard let url = cmd.url else { throw CommandError.missing("url") }
         guard let tab = cmd.tabId else { throw CommandError.missing("tabId") }
         let (kind, pid, id) = try await browserTarget(cmd)
-        try await browsers.closeTab(kind, pid: pid, windowId: id, tabId: tab)
+        try await browsers.closeTab(kind, pid: pid, windowId: id, tabId: tab, expectedURL: url)
     }
 }
 

@@ -225,7 +225,7 @@ export function parseSnapshot(body: unknown): Parsed<Snapshot> {
 
 export interface CreateContextDto { readonly name: string }
 export interface PatchContextDto {
-  readonly name?: string; readonly color?: string; readonly key?: number | null; readonly layoutId?: string | null;
+  readonly name?: string; readonly color?: string; readonly key?: number | null; readonly desktop?: number | null; readonly layoutId?: string | null;
 }
 export interface AssignDto { readonly windowKey: string; readonly contextId: string }
 export interface UnassignDto { readonly windowKey: string }
@@ -247,9 +247,9 @@ export function parseCreateContext(body: unknown): Parsed<CreateContextDto> {
 }
 
 export function parsePatchContext(body: unknown): Parsed<PatchContextDto> {
-  const o = strict(body, ['name', 'color', 'key', 'layoutId']);
+  const o = strict(body, ['name', 'color', 'key', 'desktop', 'layoutId']);
   if (!o.ok) return o;
-  const out: { name?: string; color?: string; key?: number | null; layoutId?: string | null } = {};
+  const out: { name?: string; color?: string; key?: number | null; desktop?: number | null; layoutId?: string | null } = {};
   if ('name' in o.value) {
     const n = str(o.value, 'name', LIMITS.name);
     if (!n.ok) return n;
@@ -259,6 +259,13 @@ export function parsePatchContext(body: unknown): Parsed<PatchContextDto> {
     const c = o.value.color;
     if (typeof c !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(c)) return fail('color must be a #rrggbb string');
     out.color = c.toLowerCase();
+  }
+  if ('desktop' in o.value) {
+    if ('key' in o.value) return fail('Choose a desktop or a key, not both');
+    const desktop = nullableDesktop(o.value.desktop, 'desktop');
+    if (!desktop.ok) return desktop;
+    if (desktop.value === LIMITS.desktop) return fail('Desktop 16 is shared');
+    out.desktop = desktop.value;
   }
   if ('key' in o.value) {
     const k = o.value.key;
@@ -273,6 +280,50 @@ export function parsePatchContext(body: unknown): Parsed<PatchContextDto> {
     out.layoutId = l.value;
   }
   return Object.keys(out).length === 0 ? fail('no fields to update') : ok(out);
+}
+
+interface MoveDto { readonly windowKeys: string[]; readonly contextId: string | null }
+
+export function parseRemoveContext(body: unknown): Parsed<{ discardParked: number }> {
+  const o = strict(body, ['discardParked']);
+  if (!o.ok) return o;
+  const count = 'discardParked' in o.value ? o.value.discardParked : 0;
+  if (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > LIMITS.windows) {
+    return fail('discardParked must be the number of saved windows');
+  }
+  return ok({ discardParked: count });
+}
+
+export function parseSort(body: unknown): Parsed<{ revision?: string }> {
+  const o = strict(body, ['revision']);
+  if (!o.ok) return o;
+  if (!('revision' in o.value)) return ok({});
+  const revision = o.value.revision;
+  if (typeof revision !== 'string' || !/^[0-9a-f]{64}$/.test(revision)) return fail('Invalid sort revision');
+  return ok({ revision });
+}
+
+export function parseMove(body: unknown): Parsed<MoveDto> {
+  const o = strict(body, ['windowKeys', 'contextId']);
+  if (!o.ok) return o;
+  const keys = o.value.windowKeys;
+  if (!Array.isArray(keys) || !keys.length || keys.length > LIMITS.windows) return fail('Choose at least one window');
+  const unique = new Set<string>();
+  for (const key of keys) {
+    const parsed = str({ key }, 'key', LIMITS.key);
+    if (!parsed.ok) return parsed;
+    if (unique.has(parsed.value)) return fail('Duplicate window key');
+    unique.add(parsed.value);
+  }
+  return all<MoveDto>({
+    windowKeys: ok([...unique]),
+    contextId: o.value.contextId === null ? ok(null) : str(o.value, 'contextId', 100),
+  });
+}
+
+export function parseUndoMove(body: unknown): Parsed<{ undoId: string }> {
+  const o = strict(body, ['undoId']);
+  return o.ok ? all({ undoId: str(o.value, 'undoId', 100) }) : o;
 }
 
 export function parseAssign(body: unknown): Parsed<AssignDto> {
@@ -367,6 +418,16 @@ export function parseAddDesktop(body: unknown): Parsed<{ readonly screen: number
   if (!o.ok) return o;
   const screen = desktopNumber(o.value.screen, 'screen');
   return screen.ok ? ok({ screen: screen.value }) : screen;
+}
+
+/** Older dashboards sent an empty object. New ones pin the Space seen at confirmation. */
+export function parseCloseDesktop(body: unknown): Parsed<{ readonly spaceCheck?: number }> {
+  const o = strict(body, ['spaceCheck']);
+  if (!o.ok) return o;
+  const space = o.value.spaceCheck;
+  if (space === undefined) return ok({});
+  if (typeof space !== 'number' || !Number.isSafeInteger(space) || space < 0) return fail('Invalid spaceCheck');
+  return ok({ spaceCheck: space });
 }
 
 /** The `:n` of /desktops/:n/…, already known to be digits. */

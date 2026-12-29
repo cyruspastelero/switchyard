@@ -1,5 +1,6 @@
 // The SQLite connection: schema, upgrades and the retention purge. Queries live in db.ts and usage-stats.ts.
 
+import { TOOL_CALL_SQL } from "./tool-calls.ts";
 import { join } from "node:path";
 import { ensurePrivateDir, readEnv, resolveDataDir } from "./paths.ts";
 import { type Db, openSqlite } from "./sqlite.ts";
@@ -53,21 +54,20 @@ function purgeExpired(db: Db, now = Date.now()): number {
   // Only the cutoff's own day can still have events left; their values are counted on a later pass.
   const stillLive = (column: string): string =>
     `(strftime('%Y-%m-%d', timestamp) = @cutoffDate AND ${column} IN (SELECT ${column} FROM remaining WHERE ${column} IS NOT NULL))`;
-  const isToolCall = "tool_name IS NOT NULL AND tool_name != ''";
   const rollUp = db.prepare(`
     WITH remaining AS (
-      SELECT session_id, tool_name, agent_id FROM events
+      SELECT session_id, CASE WHEN ${TOOL_CALL_SQL} THEN tool_name END AS tool_name, agent_id FROM events
       WHERE timestamp >= @cutoff AND strftime('%Y-%m-%d', timestamp) = @cutoffDate
     )
     INSERT INTO usage_daily (date, tool_calls, total_events, sessions, unique_tools, unique_agents, estimated_cost)
     SELECT
       strftime('%Y-%m-%d', timestamp) AS date,
-      SUM(CASE WHEN ${isToolCall} THEN 1 ELSE 0 END),
+      SUM(CASE WHEN ${TOOL_CALL_SQL} THEN 1 ELSE 0 END),
       COUNT(*),
       COUNT(DISTINCT CASE WHEN NOT ${stillLive("session_id")} THEN session_id END),
-      COUNT(DISTINCT CASE WHEN ${isToolCall} AND NOT ${stillLive("tool_name")} THEN tool_name END),
+      COUNT(DISTINCT CASE WHEN ${TOOL_CALL_SQL} AND NOT ${stillLive("tool_name")} THEN tool_name END),
       COUNT(DISTINCT CASE WHEN NOT ${stillLive("agent_id")} THEN agent_id END),
-      SUM(CASE WHEN ${isToolCall} THEN 1 ELSE 0 END) * @cost
+      SUM(CASE WHEN ${TOOL_CALL_SQL} THEN 1 ELSE 0 END) * @cost
     FROM events
     WHERE timestamp < @cutoff
     GROUP BY date
@@ -94,6 +94,7 @@ function purgeExpired(db: Db, now = Date.now()): number {
 const SUMMARY_VERSION = 2;
 
 /**
+ * Subtract using the historical definition of a call, which also counted completion events.
  * One-time fix for usage_daily rows written before it held purged events only: the old code also copied
  * today's live events into it and merged purge passes with MAX. Subtracting the events still live for
  * that day leaves (approximately) the purged part, so live and summary add up without double counting.

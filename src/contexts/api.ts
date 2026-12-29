@@ -4,8 +4,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { parseBody, parseQuery, sendJson } from '../api/utils.ts';
 import {
-  LIMITS, parseAck, parseAddDesktop, parseAssign, parseDesktopParam, parseCreateContext, parseEmpty, parseFocusWindow, parsePatchContext, parseSnapshot,
-  parseSettings, parseTidy, parseUnassign, parseUndoTidy, parseWindowName, type Parsed,
+  LIMITS, parseAck, parseAddDesktop, parseAssign, parseCloseDesktop, parseDesktopParam, parseCreateContext,
+  parseEmpty, parseFocusWindow, parsePatchContext, parseSnapshot,
+  parseRemoveContext, parseSettings, parseTidy, parseMove, parseSort, parseUndoMove, parseUnassign, parseUndoTidy, parseWindowName, type Parsed,
 } from './dto.ts';
 import { ICON_MAX_BYTES, isBundleId, isPng } from './icons.ts';
 import { parseCaptureLayout, parseCreateLayout, parseRenameLayout } from './layouts.ts';
@@ -167,6 +168,14 @@ const ROUTES: readonly Route[] = [
     run: async (c) => { const d = await body(c, parseSettings); ok(c, c.service.setSettings(d)); },
   },
   {
+    method: 'DELETE', pattern: /^\/([^/]+)$/, appOnly: false,
+    run: async (c) => {
+      const dto = await body(c, parseRemoveContext);
+      await c.service.removeContext(c.params[0], dto.discardParked);
+      ok(c);
+    },
+  },
+  {
     method: 'PATCH', pattern: /^\/([^/]+)$/, appOnly: false,
     run: async (c) => {
       const dto = await body(c, parsePatchContext);
@@ -196,7 +205,15 @@ const ROUTES: readonly Route[] = [
   },
   {
     method: 'POST', pattern: /^\/sort$/, appOnly: false,
-    run: async (c) => { await body(c, parseEmpty); ok(c, await c.service.sort()); },
+    run: async (c) => { const d = await body(c, parseSort); ok(c, await c.service.sort(d.revision)); },
+  },
+  {
+    method: 'POST', pattern: /^\/move$/, appOnly: false,
+    run: async (c) => { const d = await body(c, parseMove); ok(c, c.service.moveWindows(d.windowKeys, d.contextId)); },
+  },
+  {
+    method: 'POST', pattern: /^\/move\/undo$/, appOnly: false,
+    run: async (c) => { const d = await body(c, parseUndoMove); ok(c, c.service.undoMove(d.undoId)); },
   },
   {
     method: 'POST', pattern: /^\/assign$/, appOnly: false,
@@ -222,8 +239,13 @@ const ROUTES: readonly Route[] = [
     method: 'POST', pattern: /^\/desktops\/(\d+)\/(close|show)$/, appOnly: false,
     run: async (c) => {
       const number = desktopParam(c);
-      await body(c, parseEmpty);
-      c.service.desktopAction({ type: c.params[1] === 'close' ? 'close' : 'show', number });
+      if (c.params[1] === 'close') {
+        const { spaceCheck } = await body(c, parseCloseDesktop);
+        c.service.desktopAction({ type: 'close', number, spaceCheck });
+      } else {
+        await body(c, parseEmpty);
+        c.service.desktopAction({ type: 'show', number });
+      }
       ok(c);
     },
   },

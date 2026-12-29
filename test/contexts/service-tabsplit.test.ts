@@ -77,3 +77,22 @@ describe('Sort splits terminal tabs by project', () => {
     expect(commands(svc, 'moveWindows').map((c) => c.moves)).toEqual([[{ windowKey: 'w3', desktop: 2 }]]);
   });
 });
+
+it('sort_does_not_split_terminal_tabs_for_a_parked_project', async () => {
+  const { svc, bravo } = await setup();
+  svc.park(bravo);
+  expect((await svc.view()).sortPlan?.splitting).toBe(0);
+  await svc.sort();
+  expect(commands(svc, 'splitTabs')).toHaveLength(0);
+});
+
+it('another_sort_does_not_repeat_a_split_while_the_mac_is_still_separating_tabs', async () => {
+  const { svc } = await setup();
+  await svc.sort();
+  await expect(svc.sort()).rejects.toThrow(/separating/i);
+  svc.ack(commands(svc, 'splitTabs')[0].seq, true, null);
+  await expect(svc.sort()).rejects.toThrow(/separating/i);
+  await svc.applySnapshot(snap(afterSplit));
+  await svc.sort();
+  expect(commands(svc, 'splitTabs')).toHaveLength(1);
+});

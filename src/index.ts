@@ -10,7 +10,7 @@ import { resolveDataDir, writeHookToken } from './paths.ts';
 import { defaultServiceOptions, installService, uninstallService } from './service-install.ts';
 import { tidyServerLog } from './server-log.ts';
 
-const VERSION = '0.2.0';
+const { version: VERSION }: { version: string } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 // ---------------------------------------------------------------------------
 // CLI argument parsing
@@ -18,38 +18,49 @@ const VERSION = '0.2.0';
 
 type CliCommand = 'start' | 'install' | 'uninstall' | 'install-service' | 'uninstall-service' | 'access-code';
 
-function parseArgs(argv: readonly string[]): {
-  command: CliCommand;
-  port: number;
-  open: boolean;
-} {
-  const args = argv.slice(2);
-  let command: CliCommand = 'start';
-  let port = 4280;
-  let open = false;
+function invalidUsage(message: string): never {
+  console.error(`Switchyard: ${message} Run switchyard --help for usage.`);
+  process.exit(1);
+}
 
+function parseArgs(argv: readonly string[]) {
+  const args = argv.slice(2);
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log(`Switchyard ${VERSION}
+
+  switchyard [start] [--port <number>] [--open] [--local | --lan]
+  switchyard access-code [--port <number>]
+  switchyard install | uninstall                 Manage Claude Code hooks
+  switchyard install-service [--port <number>]   Start the server at login
+  switchyard uninstall-service                  Stop the login service
+
+The server listens on this Mac only by default. --lan enables unencrypted network access.`);
+    process.exit(0);
+  }
+  if (args.includes('--version') || args.includes('-v')) {
+    console.log(VERSION);
+    process.exit(0);
+  }
+  if (args.includes('--local') && args.includes('--lan')) invalidUsage('Choose either --local or --lan.');
+  let command: CliCommand | undefined;
+  let port = 4280;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === 'install') {
-      command = 'install';
-    } else if (arg === 'uninstall') {
-      command = 'uninstall';
-    } else if (arg === 'install-service' || arg === 'uninstall-service' || arg === 'access-code') {
+    if (arg === 'start' || arg === 'install' || arg === 'uninstall' ||
+        arg === 'install-service' || arg === 'uninstall-service' || arg === 'access-code') {
+      if (command) invalidUsage('Choose one command.');
       command = arg;
-    } else if (arg === 'start') {
-      command = 'start';
-    } else if (arg === '--port' && i + 1 < args.length) {
-      const parsed = parseInt(args[i + 1], 10);
-      if (!Number.isNaN(parsed) && parsed > 0 && parsed < 65536) {
-        port = parsed;
+    } else if (arg === '--port') {
+      const value = args[++i];
+      if (!/^[0-9]+$/.test(value) || Number(value) < 1 || Number(value) > 65535) {
+        invalidUsage('--port needs a number from 1 to 65535.');
       }
-      i++;
-    } else if (arg === '--open') {
-      open = true;
+      port = Number(value);
+    } else if (!['--local', '--lan', '--open'].includes(arg)) {
+      invalidUsage('Unknown command or option.');
     }
   }
-
-  return { command, port, open };
+  return { command: command ?? 'start', port, open: args.includes('--open'), localOnly: !args.includes('--lan') };
 }
 
 // ---------------------------------------------------------------------------
@@ -162,9 +173,7 @@ async function printAccessCode(port: number): Promise<void> {
 // Main
 // ---------------------------------------------------------------------------
 
-const { command, port, open } = parseArgs(process.argv);
-// Loopback is the default. `--local` is still accepted (older LaunchAgents pass it); `--lan` opens the network.
-const localOnly = !process.argv.includes('--lan');
+const { command, port, open, localOnly } = parseArgs(process.argv);
 
 switch (command) {
   case 'install':

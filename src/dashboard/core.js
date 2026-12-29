@@ -14,8 +14,8 @@ var state = {
   events: [],
   connected: false,
   selectedAgentId: null,
-  activePanel: 0,        // 0=agents, 1=missions, 2=timeline
-  focusedRow: [0, 0, 0], // per-panel focused row index
+  activePanel: 0,        // 0=agents, 1=missions, 2=usage, 3=timeline
+  focusedRow: [0, 0, 0, 0], // per-panel focused row index
   timelineFilter: null,  // agent id to filter by, or null for all
   securityEvents: [],    // security event log
   layerStatus: {},       // layer# -> 'ok'|'warn'|'critical'
@@ -25,6 +25,7 @@ var ws = null;
 var reconnectTimer = null;
 var RECONNECT_DELAY = 2000;
 var eventCount = 0;
+var TIMELINE_LIMIT = 500;
 var startTime = Date.now();
 
 // ── Deterministic agent color (hash-based, same agent = same color) ──────
@@ -59,29 +60,57 @@ var agentFiles = {};      // agentId -> Set of file paths touched
 var agentEditCount = {};  // agentId -> { added: N, removed: N }
 var agentCurrentTool = {}; // agentId -> { tool, target } for live activity display
 
+// Start events and legacy tool events count once. Permission prompts and results are separate timeline rows.
+function toolPhase(evt) {
+  return String(evt.event_type || '').toLowerCase().replace(/_/g, '');
+}
+
+function isToolCall(evt) {
+  return !!evt.tool_name && ['posttooluse', 'posttoolusefailure', 'permissionrequest'].indexOf(toolPhase(evt)) === -1;
+}
+
+function eventTime(evt) {
+  return Date.parse(evt.timestamp) || Date.now();
+}
+
+function replayActivity(events) {
+  agentLastSeen = {};
+  agentRecentTools = {};
+  agentFiles = {};
+  agentEditCount = {};
+  agentCurrentTool = {};
+  agentFirstSeen = {};
+  agentErrorCount = {};
+  agentCorrectionSpiral = {};
+  events.forEach(function (evt) {
+    trackAgentActivity(evt);
+    trackAgentPatterns(evt);
+  });
+}
+
 function trackAgentActivity(evt) {
   var aid = evt.agent_id || 'unknown';
 
   // Clear tracking on session end — prevents stale LOOP/STUCK badges
-  if (evt.event_type === 'stop' || evt.event_type === 'Stop') {
+  if (toolPhase(evt) === 'stop' || toolPhase(evt) === 'subagentstop') {
     clearAgentTracking(aid);
     return;
   }
 
-  agentLastSeen[aid] = Date.now();
+  agentLastSeen[aid] = eventTime(evt);
 
-  if (evt.tool_name) {
+  if (isToolCall(evt)) {
     if (!agentRecentTools[aid]) agentRecentTools[aid] = [];
     var inputKey = '';
     var input;
     try {
       input = typeof evt.tool_input === 'string' ? JSON.parse(evt.tool_input) : evt.tool_input;
-      inputKey = JSON.stringify(input);
+      inputKey = JSON.stringify(input) || '';
     } catch (e) {
       input = null;
       inputKey = String(evt.tool_input);
     }
-    agentRecentTools[aid].push({ tool: evt.tool_name, input: inputKey });
+    agentRecentTools[aid].push({ tool: evt.tool_name, input: inputKey, path: input && input.file_path });
     // Keep last 10
     if (agentRecentTools[aid].length > 10) {
       agentRecentTools[aid] = agentRecentTools[aid].slice(-10);
@@ -132,6 +161,9 @@ function clearAgentTracking(agentId) {
   delete agentRecentTools[agentId];
   delete agentCurrentTool[agentId];
   delete agentLastSeen[agentId];
+  delete agentErrorCount[agentId];
+  delete agentFirstSeen[agentId];
+  delete agentCorrectionSpiral[agentId];
 }
 
 function isAgentStuck(agentId) {
@@ -177,47 +209,28 @@ var agentCorrectionSpiral = {}; // agentId -> count of edit-then-re-edit same fi
 function trackAgentPatterns(evt) {
   var aid = evt.agent_id || 'unknown';
 
-  // Track session start
-  if (!agentFirstSeen[aid]) agentFirstSeen[aid] = Date.now();
+  var phase = toolPhase(evt);
+  if (phase === 'stop' || phase === 'subagentstop') return;
+  if (!agentFirstSeen[aid]) agentFirstSeen[aid] = eventTime(evt);
 
-  // Track errors (failed tool calls)
-  if (evt.event_type === 'PostToolUse') {
+  if (phase === 'posttooluse' || phase === 'posttoolusefailure') {
     var output = evt.tool_output;
     if (typeof output === 'string') {
-      try { output = JSON.parse(output); } catch (e) { /* ignore */ }
+      try { output = JSON.parse(output); } catch (e) { output = null; }
     }
-    var isError = false;
-    if (typeof output === 'object' && output !== null) {
-      isError = output.error || output.stderr || output.is_error;
-    } else if (typeof output === 'string') {
-      isError = output.indexOf('Error') !== -1 || output.indexOf('error') !== -1;
-    }
-    if (isError) {
+    if (phase === 'posttoolusefailure' || (output && (output.is_error || output.error))) {
       agentErrorCount[aid] = (agentErrorCount[aid] || 0) + 1;
     }
   }
 
-  // Track correction spirals (editing same file repeatedly)
-  if (evt.tool_name === 'Edit' || evt.tool_name === 'Write') {
-    var input = evt.tool_input;
-    if (typeof input === 'string') {
-      try { input = JSON.parse(input); } catch (e) { /* ignore */ }
-    }
-    var filePath = input && input.file_path;
-    if (filePath) {
-      var recent = agentRecentTools[aid] || [];
-      var editCount = 0;
-      for (var i = recent.length - 1; i >= Math.max(0, recent.length - 6); i--) {
-        if ((recent[i].tool === 'Edit' || recent[i].tool === 'Write') &&
-            recent[i].input.indexOf(filePath) !== -1) {
-          editCount++;
-        }
-      }
-      if (editCount >= 3) {
-        agentCorrectionSpiral[aid] = (agentCorrectionSpiral[aid] || 0) + 1;
-      }
-    }
-  }
+  if (!isToolCall(evt) || (evt.tool_name !== 'Edit' && evt.tool_name !== 'Write')) return;
+  var recent = (agentRecentTools[aid] || []).slice(-6);
+  var file = recent.length && recent[recent.length - 1].path;
+  if (!file) return;
+  var edits = recent.filter(function (call) {
+    return (call.tool === 'Edit' || call.tool === 'Write') && call.path === file;
+  });
+  if (edits.length >= 3) agentCorrectionSpiral[aid] = (agentCorrectionSpiral[aid] || 0) + 1;
 }
 
 function isMarathonSession(agentId) {
@@ -257,6 +270,7 @@ var $timelineList = document.getElementById('timeline-list');
 var $timelineBadge = document.getElementById('timeline-badge');
 var $timelineFilter = document.getElementById('timeline-filter');
 var $commandInput = document.getElementById('command-input');
+var $commandSend = document.getElementById('command-send');
 var $commandTarget = document.getElementById('command-target');
 // Mission creation removed — missions are auto-created from agent activity
 var $kbdHelp = document.getElementById('kbd-help');
@@ -382,8 +396,8 @@ function showToast(message) {
 
 // ── Custom tooltip ─────────────────────────────────────────────────────────
 
-var $tooltip = createEl('div', { className: 'custom-tooltip hidden' });
-document.body.appendChild($tooltip);
+var $tooltip = createEl('div', { className: 'custom-tooltip hidden', role: 'tooltip' });
+document.querySelector('main').appendChild($tooltip);
 var tooltipHideTimer = null;
 
 function showTooltip(target) {
@@ -480,32 +494,31 @@ function connectWebSocket() {
     wsFailCount = 0;
     renderConnectionStatus();
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
-    // Fallback: also fetch via HTTP in case the initial WS messages were missed
-    fetchAgentsHttp();
-    fetchMissions();
+    // The socket sends agents, events, missions and contexts in order on every connection.
   };
 
   ws.onclose = function (e) {
     state.connected = false;
     renderConnectionStatus();
-    // Code 1008 = policy violation (auth rejected), or repeated failures = likely unauthorized
+    if (e.code === 1008) { window.location.href = '/login'; return; }
+    // A failed handshake can mean an expired session or an offline server. Only a 401 means sign in.
     wsFailCount++;
-    if (wsFailCount === 1) {
-      fetch('/api/contexts', { credentials: 'include' }).then(function (res) {
-        if (res.status === 401) window.location.href = '/login';
-      }).catch(function () { /* offline: keep retrying */ });
-    }
-    if (e.code === 1008 || wsFailCount >= 3) {
-      window.location.href = '/login';
-      return;
-    }
+    fetch('/api/dashboard', { credentials: 'include' }).then(function (res) {
+      if (res.status === 401 && !state.connected) window.location.href = '/login';
+    }).catch(function () { /* The retry below also handles network outages. */ });
     scheduleReconnect();
   };
 
   ws.onerror = function () {};
 
   ws.onmessage = function (evt) {
-    try { handleMessage(JSON.parse(evt.data)); } catch (e) {}
+    var message;
+    try { message = JSON.parse(evt.data); }
+    catch (err) {
+      console.warn({ level: 'warn', operation: 'decode_dashboard_message' });
+      return;
+    }
+    if (message && typeof message.type === 'string') handleMessage(message);
   };
 }
 
@@ -514,7 +527,7 @@ function scheduleReconnect() {
   reconnectTimer = setTimeout(function () {
     reconnectTimer = null;
     connectWebSocket();
-  }, RECONNECT_DELAY);
+  }, RECONNECT_DELAY * Math.min(wsFailCount, 5));
 }
 
 function handleMessage(msg) {
@@ -522,7 +535,9 @@ function handleMessage(msg) {
     // ── Initial bulk loads ──
     case 'agents':
       state.agents = msg.data || [];
-      renderAgents();
+      if (state.selectedAgentId && !state.agents.some(function (a) { return a.id === state.selectedAgentId; })) {
+        setTimelineFilter(null);
+      } else renderAgents();
       if (usageData || tokenData) renderUsage(); // session rows show agent names
       // Force mobile layout refresh — on some mobile browsers the panel
       // doesn't repaint after WebSocket data arrives during initial load
@@ -532,10 +547,9 @@ function handleMessage(msg) {
       // The server sends newest first; the timeline reads oldest to newest and live events append at the bottom.
       state.events = (msg.data || []).slice().sort(function (a, b) { return (a.id || 0) - (b.id || 0); });
       eventCount = state.events.length;
-      state.events.forEach(function (e) { trackAgentActivity(e); trackAgentPatterns(e); });
+      replayActivity(state.events);
+      renderAgents();
       renderTimeline();
-      // Also fetch missions on initial connect
-      fetchMissions();
       break;
     case 'missions':
       state.missions = msg.data || [];
@@ -546,6 +560,7 @@ function handleMessage(msg) {
     case 'event:new':
     case 'event':
       state.events.push(msg.data);
+      if (state.events.length > TIMELINE_LIMIT) state.events.shift();
       eventCount++;
       trackAgentActivity(msg.data);
       trackAgentPatterns(msg.data);
@@ -561,6 +576,11 @@ function handleMessage(msg) {
       }
       upsertAgent(msg.data);
       renderAgents();
+      break;
+    case 'mission:delete':
+      state.missions = state.missions.filter(function (m) { return m.id !== msg.data.id; });
+      if (expandedMissionId === msg.data.id) expandedMissionId = null;
+      renderMissions();
       break;
     case 'mission:update':
     case 'mission_update':
@@ -583,37 +603,6 @@ function handleMessage(msg) {
   updateHeaderStats();
 }
 
-// Fetch missions via REST (server doesn't send them on WS connect)
-function fetchAgentsHttp() {
-  fetch('/api/agents', { credentials: 'include' })
-    .then(function (res) { if (!res.ok) return []; return res.json(); })
-    .then(function (agents) {
-      if (Array.isArray(agents) && agents.length > 0) {
-        state.agents = agents;
-        renderAgents();
-        if (usageData || tokenData) renderUsage();
-        updateHeaderStats();
-        if (isMobile()) { setMobileTab(mobileActiveTab); }
-      }
-    })
-    .catch(function () {});
-}
-
-function fetchMissions() {
-  fetch('/api/missions')
-    .then(function (res) { return res.json(); })
-    .then(function (missions) {
-      if (Array.isArray(missions)) {
-        state.missions = missions;
-      } else if (missions && Array.isArray(missions.data)) {
-        state.missions = missions.data;
-      }
-      renderMissions();
-      updateHeaderStats();
-    })
-    .catch(function () {});
-}
-
 function upsertAgent(agent) {
   var idx = state.agents.findIndex(function (a) { return a.id === agent.id; });
   if (idx >= 0) state.agents[idx] = agent;
@@ -631,14 +620,14 @@ function upsertMission(mission) {
 function renderConnectionStatus() {
   if (state.connected) {
     $connectionStatus.className = 'conn-status connected';
-    $connectionStatus.querySelector('.conn-text').textContent = 'CONNECTED';
+    $connectionStatus.querySelector('.conn-text').textContent = 'Server online';
   } else if (!state.everConnected) {
     // First load: say we're on the way instead of flashing a red error.
     $connectionStatus.className = 'conn-status connecting';
-    $connectionStatus.querySelector('.conn-text').textContent = 'CONNECTING';
+    $connectionStatus.querySelector('.conn-text').textContent = 'Connecting…';
   } else {
     $connectionStatus.className = 'conn-status disconnected';
-    $connectionStatus.querySelector('.conn-text').textContent = 'DISCONNECTED';
+    $connectionStatus.querySelector('.conn-text').textContent = 'Server offline';
   }
 }
 

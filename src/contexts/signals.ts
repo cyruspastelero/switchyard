@@ -245,7 +245,8 @@ export interface SignalOptions {
 
 export function createSignalSource(options: SignalOptions = {}): SignalSource {
   const now = options.now ?? Date.now;
-  const claudeDir = options.claudeDir ?? join(homedir(), '.claude', 'projects');
+  const home = process.env.SWITCHYARD_CLAUDE_HOME || join(homedir(), '.claude');
+  const claudeDir = options.claudeDir ?? join(home, 'projects');
   const roots = new TtlCache<string>(now);
   const patterns = new TtlCache<readonly string[]>(now);
   const ports = new TtlCache<ReadonlyMap<number, string>>(now);

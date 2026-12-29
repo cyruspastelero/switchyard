@@ -211,7 +211,7 @@ struct TidyStore {
 enum TidyTargets {
     /// The preset of the context that owns the desktop (on the shared desktop, the active one), if it has one.
     static func slots(contexts: [ContextDTO], desktop: Int, activeContextId: String?) -> [LayoutSlotDTO]? {
-        let here = contexts.filter { $0.desktop == desktop }
+        let here = contexts.filter { $0.desktop == desktop && $0.status != "parked" }
         let owner = here.contains(where: \.desktopShared) ? here.first { $0.id == activeContextId } : (here.count == 1 ? here.first : nil)
         guard let slots = owner?.layout?.slots, !slots.isEmpty else { return nil }
         return slots
@@ -220,7 +220,7 @@ enum TidyTargets {
     /// The windows of the context(s) that own the desktop; on the shared desktop only the active context's.
     /// `moves`: windows just carried, which the contexts the app holds may not show yet.
     static func keys(contexts: [ContextDTO], desktop: Int, activeContextId: String?, moves: [WindowMoveDTO] = []) -> [String] {
-        let here = contexts.filter { $0.desktop == desktop }
+        let here = contexts.filter { $0.desktop == desktop && $0.status != "parked" }
         let owners = here.contains(where: \.desktopShared) ? here.filter { $0.id == activeContextId } : here
         let movedAway = Set(moves.filter { $0.desktop != desktop }.map(\.windowKey))
         var keys = owners.flatMap { $0.windows.map(\.key) }.filter { !movedAway.contains($0) }

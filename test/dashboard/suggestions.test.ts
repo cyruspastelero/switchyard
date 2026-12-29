@@ -50,3 +50,24 @@ describe('tab suggestions', () => {
     expect(logic.doneText(1, 'aral')).toBe('Moved 1 tab to aral');
   });
 });
+
+describe('moving suggested tabs', () => {
+  const { moveAll } = require('../../src/dashboard/suggestions.js') as {
+    moveAll: (ids: string[], to: string, accept: (id: string) => Promise<void>, wait: (id: string) => Promise<boolean>) => Promise<{notice: string}>;
+  };
+
+  it('checks_the_last_tab_and_never_reports_a_timeout_as_success', async () => {
+    const checked: string[] = [];
+    const wait = async (id: string) => { checked.push(id); return id !== 'b'; };
+    await expect(moveAll(['a', 'b', 'c'], 'devx', async () => {}, wait)).rejects.toThrow(/Moved 1 tab to devx.*confirm/i);
+    expect(checked).toEqual(['a', 'b']);
+  });
+
+  it('waits_for_the_source_to_clear_before_opening_the_next_tab', async () => {
+    const order: string[] = [];
+    const result = await moveAll(['a', 'b'], 'devx', async (id) => { order.push('open ' + id); },
+      async (id) => { order.push('verified ' + id); return true; });
+    expect(order).toEqual(['open a', 'verified a', 'open b', 'verified b']);
+    expect(result.notice).toBe('Moved 2 tabs to devx');
+  });
+});

@@ -29,6 +29,7 @@ describe('first run', () => {
     const steps = logic.setupSteps(base);
     expect(steps.map((s) => s.id)).toEqual(['agents', 'app', 'switch']);
     expect(steps.every((s) => !s.done)).toBe(true);
+    expect(steps[0].text).toMatch(/New context/);
     expect(steps[0].text).toMatch(/Start Claude Code in a project folder/);
     expect(steps[1].text).toMatch(/Accessibility/);
     expect(steps[2].text).toMatch(/⌥Space/);

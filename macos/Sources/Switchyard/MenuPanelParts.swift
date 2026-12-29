@@ -76,6 +76,7 @@ struct StatusDotView: View {
 
 /// One context: dot, name, status and window count, ⌥N. Highlighted when active and when selected or hovered.
 struct ContextRow: View {
+    static let height: CGFloat = 40
     let context: ContextDTO
     let active: Bool
     let selected: Bool
@@ -95,11 +96,12 @@ struct ContextRow: View {
                 }
             }
             .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: Self.height, alignment: .leading)
             .background(highlight, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
+        .help(context.name)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(MenuPanelLogic.accessibilityLabel(context))
         .accessibilityHint("Switches to this context")

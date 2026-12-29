@@ -659,7 +659,7 @@ describe('contexts management', () => {
     expect(cmds[0]).toMatchObject({ type: 'openTab', windowKey: 'w2', url: 'https://github.com/cyrus/tala' });
     expect(cmds.some((c) => c.type === 'closeTab')).toBe(false);
     svc.ack(cmds[0].seq, true, null);
-    expect(svc.commands.since(cmds[0].seq).find((c) => c.type === 'closeTab')).toMatchObject({ windowKey: 'w1', tabId: 2 });
+    expect(svc.commands.since(cmds[0].seq).find((c) => c.type === 'closeTab')).toMatchObject({ windowKey: 'w1', tabId: 2, url: 'https://github.com/cyrus/tala' });
     await expect(svc.acceptSuggestion('nope')).rejects.toThrow(/not found/);
   });
 
@@ -709,5 +709,84 @@ describe('view notifications', () => {
     await new Promise((r) => setTimeout(r, 600));
     expect(seen).toHaveLength(1);
     svc.stop();
+  });
+});
+
+describe('moving browser tabs', () => {
+  async function arrange(bundleId = 'com.google.Chrome') {
+    addAgent('a1', '/work/alpha', '2026-01-01T00:00:00Z');
+    addAgent('a2', '/work/beta', '2026-01-01T00:01:00Z');
+    patternsByFolder['/work/alpha'] = ['github.com/org/alpha'];
+    patternsByFolder['/work/beta'] = ['github.com/org/beta'];
+    const svc = newService();
+    const base = 'https://github.com/org/';
+    const source = { ...chrome('source', [base + 'alpha', base + 'alpha/issues', base + 'beta']), bundleId };
+    const target = { ...chrome('target', [base + 'beta/issues']), bundleId };
+    await svc.applySnapshot({ windows: [source, target] });
+    const view = await svc.view();
+    return { svc, source, target, view };
+  }
+
+  it('ignores_read_only_arc_tabs', async () => {
+    const { view } = await arrange('company.thebrowser.Browser');
+    expect(view.suggestions).toHaveLength(0);
+  });
+
+  it('does_not_suggest_moving_a_tab_to_a_parked_context', async () => {
+    const { svc, view } = await arrange();
+    svc.park(view.suggestions[0].toContextId);
+    expect((await svc.view()).suggestions).toHaveLength(0);
+  });
+
+  it('keeps_a_navigated_tab_open_and_prevents_duplicate_moves', async () => {
+    const { svc, source, target, view } = await arrange();
+    const id = view.suggestions[0].id;
+    const before = svc.commands.lastSeq;
+    await svc.acceptSuggestion(id);
+    await expect(svc.acceptSuggestion(id)).rejects.toThrow(/already/i);
+    const [open] = svc.commands.since(before);
+    expect(svc.commands.since(before)).toHaveLength(1);
+    const tabs = source.browser!.tabs.map((t) => t.id === 2 ? { ...t, url: 'https://example.org/new' } : t);
+    await svc.applySnapshot({ windows: [{ ...source, browser: { ...source.browser!, tabs } }, target] });
+    svc.ack(open.seq, true, null);
+    expect(svc.commands.since(open.seq).some((c) => c.type === 'closeTab')).toBe(false);
+  });
+});
+
+describe('assignment boundaries', () => {
+  it('moving_one_browser_window_does_not_steal_another_projects_repo_or_live_port', async () => {
+    addAgent('a1', '/work/alpha', '2026-01-01T00:00:00Z');
+    patternsByFolder['/work/alpha'] = ['github.com/org/alpha', 'localhost:3000'];
+    const svc = newService();
+    const b = svc.createTopic('Personal');
+    const repo = 'https://github.com/org/alpha/pulls';
+    const port = 'http://localhost:3000/';
+    const mixed = chrome('mixed', [repo, port, 'https://mail.google.com/']);
+    await svc.applySnapshot({ windows: [mixed] });
+    svc.assign('mixed', b.id);
+    await svc.applySnapshot({ windows: [mixed, chrome('repo', [repo]), chrome('port', [port])] });
+    const view = await svc.view();
+    expect(contextOf(view, 'mixed')).toBe('Personal');
+    expect(contextOf(view, 'repo')).toBe('alpha');
+    expect(contextOf(view, 'port')).toBe('alpha');
+  });
+
+  it('a_reused_port_follows_the_current_server_instead_of_yesterdays_learned_rule', async () => {
+    const svc = newService();
+    const topic = svc.createTopic('Research');
+    svc.store.learnRule('localhost:3000', topic.id);
+    addAgent('a1', '/work/newproject', '2026-01-01T00:00:00Z');
+    patternsByFolder['/work/newproject'] = ['localhost:3000'];
+    await svc.applySnapshot({ windows: [chrome('now', ['http://localhost:3000/'])] });
+    expect(contextOf(await svc.view(), 'now')).toBe('newproject');
+  });
+
+  it('a_subagent_in_the_parent_folder_does_not_reserve_a_desktop', async () => {
+    addAgent('m', '/work/writer', '2026-01-01T00:00:00Z');
+    upsertAgent({
+      id: 'sess-m:sub', session_id: 'sess-m', agent_id: 'sub', name: 'reader', status: 'active', cwd: '/work',
+      model: null, current_mission_id: null, first_seen_at: '2026-01-01T00:10:00Z', last_seen_at: '2026-01-01T00:10:00Z',
+    });
+    expect((await newService().view()).contexts.map((c) => c.folder)).toEqual(['/work/writer']);
   });
 });

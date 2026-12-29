@@ -121,12 +121,12 @@
 
     if (hasCrit) {
       $securityBtn.classList.add('has-critical');
-      lbl.textContent = 'THREAT';
+      lbl.textContent = 'Critical';
     } else if (hasWarn) {
       $securityBtn.classList.add('has-warnings');
-      lbl.textContent = 'ALERT';
+      lbl.textContent = 'Warning';
     } else {
-      lbl.textContent = 'SECURE';
+      lbl.textContent = 'Security';
     }
   }
 

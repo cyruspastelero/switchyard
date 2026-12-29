@@ -352,6 +352,20 @@ describe('desktops list over http', () => {
     expect((await res.json()).error).toMatch(/Give .+ another desktop first/);
   });
 
+  it('a_dashboard_cannot_close_the_wrong_space_if_desktop_numbers_change_mid_selection', async () => {
+    await put();
+    const view = await (await f(BASE + '/api/contexts')).json();
+    const free = view.desktopList.desktops[5];
+    const path = '/' + free.number + '/close';
+    expect((await post(path, { spaceCheck: 9999 })).status).toBe(409);
+    expect(free.space).toBe(506);
+    for (const spaceCheck of [-1, 1.1, '506', null, Number.MAX_SAFE_INTEGER + 1]) {
+      expect((await post(path, { spaceCheck })).status).toBe(400);
+    }
+    expect((await post(path, { spaceCheck: free.space })).status).toBe(200);
+    expect((await post('/6/show', { spaceCheck: free.space })).status).toBe(400);
+  });
+
   it('closing_a_free_desktop_queues_a_close_naming_its_space', async () => {
     await put();
     const view = await (await f(`${BASE}/api/contexts`)).json();
@@ -383,4 +397,44 @@ describe('desktops list over http', () => {
     expect((await post('', { screen: 2 })).status).toBe(404);
     expect((await fetch(`${BASE}/api/contexts/desktops/3/close`, { method: 'POST', ...json({}) })).status).toBe(401);
   });
+});
+
+describe('moving windows together', () => {
+  it('validates_the_entire_group_and_only_accepts_the_latest_undo_id', async () => {
+    const post = (path: string, body: unknown) => f(BASE + '/api/contexts' + path, { method: 'POST', ...json(body) });
+    const topic = await (await post('', { name: 'Batch' })).json();
+    const snapshot = { windows: [win, { ...win, key: 'second' }] };
+    await hf(BASE + '/api/contexts/snapshot', { method: 'PUT', ...json(snapshot) });
+    for (const invalid of [[], ['w1', 'w1'], [null], [''], [1], {}, 'w1']) {
+      expect((await post('/move', { windowKeys: invalid, contextId: topic.id })).status).toBe(400);
+    }
+    expect((await post('/move', { windowKeys: ['w1'], contextId: topic.id, extra: true })).status).toBe(400);
+    const moved = await post('/move', { windowKeys: ['w1', 'second'], contextId: topic.id });
+    expect(moved.status).toBe(200);
+    const { undoId } = await moved.json();
+    expect((await post('/move/undo', { undoId: 'wrong' })).status).toBe(409);
+    expect((await post('/move/undo', { undoId })).status).toBe(200);
+    expect((await post('/move/undo', { undoId })).status).toBe(409);
+  });
+});
+
+it('sort_confirms_the_reviewed_plan_and_rejects_unrecognized_revisions', async () => {
+  const post = (body: unknown) => f(BASE + '/api/contexts/sort', { method: 'POST', ...json(body) });
+  await hf(BASE + '/api/contexts/snapshot', { method: 'PUT', ...json({ windows: [win], desktops: { count: 4, active: 1 } }) });
+  const { sortPlan } = await (await f(BASE + '/api/contexts')).json();
+  expect((await post({ revision: 20 })).status).toBe(400);
+  expect((await post({ revision: 'a'.repeat(64) })).status).toBe(409);
+  expect((await post({ revision: sortPlan.revision })).status).toBe(200);
+});
+
+it('removes_a_context_only_after_authentication_and_body_validation', async () => {
+  const made = await f(BASE + '/api/contexts', {method: 'POST', ...json({name: 'No longer needed'})});
+  const { id } = await made.json();
+  const url = BASE + '/api/contexts/' + id;
+  expect((await fetch(url, {method: 'DELETE'})).status).toBe(401);
+  for (const bad of [{discardParked: -1}, {discardParked: '1'}, {force: true}]) {
+    expect((await f(url, {method: 'DELETE', ...json(bad)})).status).toBe(400);
+  }
+  expect((await f(url, {method: 'DELETE'})).status).toBe(200);
+  expect((await f(url, {method: 'DELETE'})).status).toBe(404);
 });

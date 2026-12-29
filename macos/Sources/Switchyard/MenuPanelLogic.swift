@@ -27,7 +27,7 @@ enum MenuStatus {
             return ["Windows can't be moved yet", "Allow Switchyard under Privacy & Security › Accessibility"]
         }
         if contextCount == 0 {
-            return ["No contexts yet", "Start Claude Code in a project folder and it appears here"]
+            return ["No contexts yet", "Choose New context in the dashboard or start Claude Code in a project folder."]
         }
         return []
     }

@@ -1,18 +1,22 @@
 // Contexts service: auto-creates contexts from agent folders, sorts windows, and
 // turns owner actions (switch, park, restore, rename, assign) into app commands.
 
+import type { PatchContextDto } from './dto.ts';
+import { Arrangements, positionOf } from './arrangements.ts';
 import crypto from 'node:crypto';
 import type { Db } from '../sqlite.ts';
 import type { Agent } from '../db.ts';
 import { CommandQueue, type Command, type CommandBody } from './commands.ts';
-import { isBrowserBundle, learnPattern, matchWindow, ruleIsSpecific, type Match, type MatchableContext, type TitleEntry } from './matcher.ts';
+import { WindowMoves } from './moving.ts';
+import { matchWindow, type MatchableContext, type TitleEntry } from './matcher.ts';
 import { ViewNotifier } from './notifier.ts';
 import { createSignalSource, type SignalSource } from './signals.ts';
 import { createContextStore, type ContextRow, type ContextStore } from './store.ts';
 import { agentsByContext, isMainAgent } from './agents.ts';
 import { tabSplits, type TabSplit } from './tabsplit.ts';
 import {
-  desktopFor, desktopMode, desktopWindows, misplaced, offscreenReason, sweepMoves, tidyPlan, windowTargets, type TidyDesktop, type WindowMove,
+  desktopFor, desktopMode, desktopOrder, desktopWindows, misplaced, offscreenReason, PendingMoves, tidyPlan, windowTargets,
+  type TidyDesktop, type WindowMove,
 } from './desktops.ts';
 import { buildView, canBeNamed, computeSuggestions, SNAPSHOT_FRESH_MS, suggestionId, type ViewInput } from './view.ts';
 import {
@@ -21,8 +25,9 @@ import {
 import { readEnv } from '../paths.ts';
 import { IconStore } from './icons.ts';
 import { pathsFromToolInput, pickWorkFolder } from './workfolder.ts';
+import { assignmentChanges, preview, sweep, withLearnedRules } from './sorting.ts';
 import { nameChromeWindow } from './naming.ts';
-import { claimOpened, EXPECT_OPEN_MS, type ExpectedOpen } from './reopen.ts';
+import { BrowserOpens } from './reopen.ts';
 import { LayoutPresets } from './layouts.ts';
 import { presetSlots, withLayouts } from './layout-plan.ts';
 import { desktopsListView, planDesktopAction, type DesktopAction } from './desktop-admin.ts';
@@ -43,13 +48,12 @@ export interface ContextsDeps {
 }
 
 interface MatchState {
+  readonly detected: readonly MatchableContext[];
   readonly matchables: readonly MatchableContext[];
   readonly titles: readonly TitleEntry[];
   readonly agentFolder: ReadonlyMap<string, string>;
 }
 
-const OWNER_REASON = 'assigned by you';
-const REOPENED_REASON = 'reopened in this context';
 /** How many of a session's latest tool calls say where it works. */
 const WORK_SAMPLE = 300;
 
@@ -61,6 +65,7 @@ export class ContextsService {
   readonly commands = new CommandQueue();
   readonly icons: IconStore;
   readonly layouts: LayoutPresets;
+  private readonly arrangements: Arrangements;
   private readonly signals: SignalSource;
   private readonly now: () => number;
   private readonly costPerCall: number;
@@ -68,7 +73,7 @@ export class ContextsService {
   private snapshotAt: number | null = null;
   private activeContextId: string | null = null;
   private lastFailure: CommandFailure | null = null;
-  private match: MatchState = { matchables: [], titles: [], agentFolder: new Map() };
+  private match: MatchState = { detected: [], matchables: [], titles: [], agentFolder: new Map() };
   private refreshing: Promise<void> | null = null;
   /** Work folder per session, valid while the agent has logged nothing new. */
   private readonly workFolders = new Map<string, { seenAt: string; folder: string }>();
@@ -79,20 +84,27 @@ export class ContextsService {
   /** Last report of every window, so one on another desktop stays on its card when the app stops listing it. */
   private readonly lastSeen = new Map<string, SnapshotWindow>();
   /** A Sort waiting on its `splitTabs`: carrying starts once the app acked it and reported the new windows. */
-  private splitWait: { readonly seq: number; readonly acked: boolean; readonly snapshots: number } | null = null;
+  private splitWait: { readonly seq: number; readonly until: number; readonly acked: boolean; readonly snapshots: number } | null = null;
   /** The desktop a focusWindow goes to. Landing there must not make its context active. */
   private focusDesktop: number | null = null;
 
+  private readonly windowMoves: WindowMoves;
+  private readonly pendingMoves = new PendingMoves();
   private readonly deps: ContextsDeps;
 
   constructor(deps: ContextsDeps) {
     this.deps = deps;
     this.store = createContextStore(deps.db);
+    this.windowMoves = new WindowMoves(this.store, this.commands, this.pendingMoves);
     this.layouts = new LayoutPresets(deps.db, () => this.scheduleEmit(), deps.now);
+    this.arrangements = new Arrangements(deps.db, this.store, this.layouts);
     this.icons = new IconStore(deps.iconDir ?? null);
     for (const w of this.store.lastSeenWindows()) this.lastSeen.set(w.key, w);
     this.signals = deps.signals ?? createSignalSource();
     this.now = deps.now ?? Date.now;
+    this.commands.onEnqueue((c) => {
+      if (c.type === 'moveWindows') this.pendingMoves.queued(c.seq, c.moves, this.now());
+    });
     this.costPerCall = deps.costPerToolCall ?? parseFloat(readEnv("COST_PER_TOOL_CALL") || '0.003');
   }
 
@@ -116,8 +128,8 @@ export class ContextsService {
 
   // --- Refresh: contexts, patterns, session titles ---------------------------
 
-  refresh(): Promise<void> {
-    this.refreshing ??= this.doRefresh().finally(() => {
+  refresh(count = this.desktopCount()): Promise<void> {
+    this.refreshing ??= this.doRefresh(count).finally(() => {
       this.refreshing = null;
     });
     return this.refreshing;
@@ -130,29 +142,29 @@ export class ContextsService {
     });
   }
 
-  private async doRefresh(): Promise<void> {
+  private async doRefresh(count: number | null): Promise<void> {
     const agents = [...this.deps.listAgents()]
-      .filter((a) => a.cwd)
+      .filter((a) => a.cwd && isMainAgent(a.agent_id))
       .sort((a, b) => a.first_seen_at.localeCompare(b.first_seen_at));
     const windowMs = this.deps.autoContextWindowMs ?? 12 * 3600_000;
     const recent = agents.map((a) => this.now() - Date.parse(a.last_seen_at) <= windowMs);
     const roots = await Promise.all(agents.map((a, i) => (recent[i] ? this.workFolder(a) : this.signals.folderRoot(a.cwd as string))));
     const agentFolder = new Map(agents.map((a, i) => [a.id, roots[i]]));
-    const recentRoots = roots.filter((_, i) => recent[i]);
-    this.ensureContexts([...new Set(recentRoots)]);
+    // Agents are oldest first. The last session for each folder decides whether to recreate it.
+    const recentRoots = new Map<string, number>();
+    roots.forEach((root, i) => { if (recent[i]) recentRoots.set(root, Date.parse(agents[i].first_seen_at)); });
+    this.ensureContexts(recentRoots, count);
     const rows = this.store.listContexts();
     const rules = this.store.listRules();
     const matchables = await Promise.all(
       rows.map(async (row): Promise<MatchableContext> => {
         const signalPatterns = row.folder ? await this.signals.patterns(row.folder) : [];
         const aliases = row.folder ? ((await this.signals.aliases?.(row.folder)) ?? []) : [];
-        // A rule as wide as "github.com/owner" would pull every repo of that owner into one context.
-        const learned = rules.filter((r) => r.context_id === row.id && ruleIsSpecific(r.pattern)).map((r) => r.pattern);
-        return { id: row.id, name: row.name, folder: row.folder, patterns: [...signalPatterns, ...learned], aliases };
+        return { id: row.id, name: row.name, folder: row.folder, patterns: signalPatterns, aliases };
       }),
     );
     const titles = await this.loadTitles(agents, agentFolder, rows);
-    this.match = { matchables, titles, agentFolder };
+    this.match = { detected: matchables, matchables: withLearnedRules(matchables, rules), titles, agentFolder };
   }
 
   /**
@@ -172,12 +184,14 @@ export class ContextsService {
     return folder;
   }
 
-  private ensureContexts(folders: readonly string[]): void {
-    for (const folder of folders) {
+  private ensureContexts(folders: ReadonlyMap<string, number>, desktopCount: number | null): void {
+    for (const [folder, started] of folders) {
       if (this.store.getContextByFolder(folder)) continue;
+      const removed = this.store.removedAt(folder);
+      if (removed !== null && !(started > removed)) continue;
       const count = this.store.listContexts().length;
       this.store.insertContext({
-        id: crypto.randomUUID(), name: basename(folder), folder, key: this.store.nextFreeKey(),
+        id: crypto.randomUUID(), name: basename(folder), folder, ...this.arrangements.next(desktopCount),
         color: PALETTE[count % PALETTE.length], parked: false,
         created_at: new Date(this.now()).toISOString(), last_active_at: null,
       });
@@ -218,16 +232,35 @@ export class ContextsService {
       parkedCounts: parkedCountsOf(rows, this.store.parkedCounts()), matchables: this.match.matchables,
       activeContextId: this.activeContextId, lastFailure: this.lastFailure, nowMs: this.now(),
       desktops: this.desktopCount() === null ? null : (this.snapshot?.desktops ?? null),
-      desktopNote: offscreenReason(this.snapshot), toSort: this.moves().length,
-      unsortedToMove: this.sweep().length, autoTidy: this.store.autoTidy(),
-      desktopList: this.desktopCount() !== null && this.snapshot?.desktops?.list
-        ? desktopsListView(this.snapshot.desktops.list, rows, this.snapshot.windows, this.desktopCount() as number) : null,
+      desktopNote: offscreenReason(this.snapshot), autoTidy: this.store.autoTidy(),
+      desktopList: this.snapshot?.desktops?.list && (this.desktopCount() !== null || this.snapshot.desktops.count === 1)
+        ? desktopsListView(this.snapshot.desktops.list, rows, this.snapshot.windows, this.snapshot.desktops.count) : null,
     };
   }
 
   async view(): Promise<ContextsView> {
     await this.refresh();
-    return withLayouts(buildView(this.viewInput()), this.layouts);
+    const view = withLayouts(buildView(this.viewInput()), this.layouts);
+    if (!view.windowControl || !view.desktops) return view;
+    const sortPlan = this.sortPlan(view.desktops.count);
+    const unsortedToMove = sortPlan.moves.filter((m) => m.contextId === null).length;
+    return { ...view, sortPlan, toSort: sortPlan.moves.length - unsortedToMove, unsortedToMove };
+  }
+
+  private sortPlan(count: number) {
+    const rows = this.store.listContexts();
+    const current = this.store.getAssignments();
+    const unsorted = this.store.ownerUnsorted();
+    const parked = new Set(rows.filter((r) => r.parked).map((r) => r.id));
+    const changes = assignmentChanges(this.snapshot?.windows ?? [], current, unsorted, this.match, parked, false);
+    return preview(rows, current, changes, this.projectedWindows(), count, unsorted, this.tabSplitsNow(), desktopOrder(this.snapshot));
+  }
+
+  private projectedWindows(): readonly SnapshotWindow[] {
+    return (this.snapshot?.windows ?? []).map((w) => {
+      const desktop = this.pendingMoves.destination(w.key);
+      return desktop === undefined ? w : { ...w, desktop };
+    });
   }
 
   // --- Snapshot + sorting --------------------------------------------------------
@@ -249,18 +282,28 @@ export class ContextsService {
   }
 
   async applySnapshot(snapshot: Snapshot): Promise<void> {
-    await this.refresh();
-    const previousActive = this.desktopCount() === null ? null : (this.snapshot?.desktops?.active ?? null);
-    const known = new Set(this.lastSeen.keys());
+    await this.refresh(desktopMode(snapshot));
+    const changedSetup = this.arrangements.connect(snapshot.desktops?.list);
+    const changedDisplays = changedSetup || (!!this.snapshot &&
+      (this.desktopCount() !== desktopMode(snapshot) || desktopOrder(this.snapshot) !== desktopOrder(snapshot)));
+    if (changedDisplays) {
+      this.windowMoves.clear();
+      this.releaseActive();
+      this.focusDesktop = null;
+      this.splitWait = null;
+      this.pendingMoves.reset();
+    }
+    const previousActive = changedDisplays || this.desktopCount() === null ? null : (this.snapshot?.desktops?.active ?? null);
     this.rememberWindows(snapshot);
     this.snapshot = snapshot;
+    this.notifier.snapshotReceived(SNAPSHOT_FRESH_MS, !this.appConnected());
     this.snapshotAt = this.now();
-    this.claimOpenedWindows(snapshot.windows, known);
+    this.pendingMoves.snapshot(this.snapshotAt);
+    this.opens.claim(snapshot.windows, this.store, this.now());
     const changed = this.sortWindows(snapshot.windows, { onlyNew: true });
     this.followDesktop(previousActive);
-    if (changed > 0) this.reshowActive();
+    if (changed > 0 && !changedDisplays) this.reshowActive();
     this.resumeSortAfterSplit();
-    this.scheduleEmit();
   }
 
   /**
@@ -268,6 +311,7 @@ export class ContextsService {
    * (a split that failed is not tried again, and the rest of the Sort still happens).
    */
   private resumeSortAfterSplit(): void {
+    if (this.splitWait && this.now() > this.splitWait.until) this.splitWait = null;
     if (!this.splitWait?.acked) return;
     const snapshots = this.splitWait.snapshots + 1;
     if (this.tabSplitsNow().length > 0 && snapshots < 2) {
@@ -284,18 +328,19 @@ export class ContextsService {
     if (this.desktopCount() === null) return [];
     const assignments = this.store.getAssignments();
     const keptUnsorted = this.store.ownerUnsorted();
-    const known = new Set(this.store.listContexts().map((c) => c.id));
+    const known = new Set(this.store.listContexts().filter((c) => !c.parked).map((c) => c.id));
+    const projects = this.match.matchables.filter((project) => known.has(project.id));
     const candidates = (this.snapshot?.windows ?? []).filter((w) => (w.tabTitles?.length ?? 0) > 1).map((w) => {
       const a = assignments.get(w.key);
       return {
         key: w.key, tabTitles: w.tabTitles ?? [], current: a && known.has(a.contextId) ? a.contextId : null,
-        ownerChoice: a?.source === 'owner' || keptUnsorted.has(w.key),
+        ownerChoice: a?.source === 'owner' || (!!a && !known.has(a.contextId)) || keptUnsorted.has(w.key),
       };
     });
     const byKey = new Map((this.snapshot?.windows ?? []).map((w) => [w.key, w]));
     return tabSplits(candidates, (key, title) => {
       const w = byKey.get(key);
-      return w ? (this.autoMatch({ ...w, title, tabTitles: undefined })?.contextId ?? null) : null;
+      return w ? (matchWindow({ ...w, title }, projects, this.match.titles)?.contextId ?? null) : null;
     });
   }
 
@@ -303,14 +348,23 @@ export class ContextsService {
    * Assigns as before. With real desktops it then queues one `moveWindows` for every sorted window on the
    * wrong desktop. New windows are only ever carried here, on request: a carry takes the screen away.
    */
-  async sort(): Promise<{ sorted: number; toMove: number; splitting: number }> {
+  async sort(revision?: string): Promise<{ sorted: number; toMove: number; splitting: number }> {
     this.requireApp();
     await this.refresh();
+    if (this.splitWait && this.now() <= this.splitWait.until) {
+      throw new ContextsError(409, 'Switchyard is still separating terminal tabs. Wait for the Mac to finish.');
+    }
+    if (revision !== undefined) {
+      const count = this.desktopCount();
+      if (!count || this.sortPlan(count).revision !== revision) {
+        throw new ContextsError(409, 'The windows changed. Review the new moves before sorting.');
+      }
+    }
     const sorted = this.sortWindows(this.snapshot?.windows ?? [], { onlyNew: false });
     const splits = this.tabSplitsNow();
     if (splits.length > 0) {
       const command = this.commands.enqueue({ type: 'splitTabs', splits });
-      this.splitWait = { seq: command.seq, acked: false, snapshots: 0 };
+      this.splitWait = { seq: command.seq, until: this.now() + 120_000, acked: false, snapshots: 0 };
       this.scheduleEmit();
       return { sorted, toMove: 0, splitting: splits.length };
     }
@@ -353,7 +407,7 @@ export class ContextsService {
   }
 
   private contextDesktop(row: ContextRow | undefined): number | null {
-    return row ? desktopFor(row.key, this.desktopCount()) : null;
+    return row ? desktopFor(positionOf(row), this.desktopCount()) : null;
   }
 
   /** Target desktop of every window assigned to a known context. Empty in off-screen mode. */
@@ -362,12 +416,12 @@ export class ContextsService {
   }
 
   private moves(): readonly WindowMove[] {
-    return misplaced(this.snapshot?.windows ?? [], this.desktopTargets());
+    return misplaced(this.projectedWindows(), this.desktopTargets());
   }
 
   /** Unsorted windows on a desktop an unparked context owns; Sort carries them to the shared desktop. */
   private sweep(): readonly WindowMove[] {
-    return sweepMoves(this.store.listContexts(), this.store.getAssignments(), this.snapshot?.windows ?? [], this.desktopCount());
+    return sweep(this.store.listContexts(), this.store.getAssignments(), this.projectedWindows(), this.desktopCount(), this.store.ownerUnsorted());
   }
 
   /** After a Sort or Move: lay out the desktops the moves leave or reach, when the owner has autoTidy on. */
@@ -377,14 +431,6 @@ export class ContextsService {
     const from = moves.map((m) => windows.find((w) => w.key === m.windowKey)?.desktop).filter((d): d is number => typeof d === 'number');
     const desktops = tidyPlan([...from, ...moves.map((m) => m.desktop)], windows, this.desktopTargets(), moves, this.hiddenKeys);
     if (desktops.length > 0) this.commands.enqueue({ type: 'tidy', desktops: this.withPresets(desktops), force: false });
-  }
-
-  /** Carries one window the owner just moved, when it sits on another known desktop. The screen stays where it is. */
-  private carryMoved(windowKey: string, target: number | null): { moving: boolean; desktop: number | null } {
-    const from = (this.snapshot?.windows.find((w) => w.key === windowKey) ?? this.lastSeen.get(windowKey))?.desktop;
-    if (target === null || typeof from !== 'number' || from === target) return { moving: false, desktop: target };
-    this.commands.enqueue({ type: 'moveWindows', moves: [{ windowKey, desktop: target }] });
-    return { moving: true, desktop: target };
   }
 
   /** The desktop a Tidy or Undo acts on: the context's, the one given, or the one on screen. */
@@ -418,7 +464,7 @@ export class ContextsService {
   /** Desktops list: go to, add or close a desktop. The rules (and the refusals) are in desktop-admin.ts. */
   desktopAction(action: DesktopAction): void {
     this.requireApp();
-    this.commands.enqueue(planDesktopAction(action, this.snapshot, this.store.listContexts(), this.desktopCount()));
+    this.commands.enqueue(planDesktopAction(action, this.snapshot, this.store.listContexts(), this.desktopCount() ?? (this.snapshot?.desktops?.count === 1 ? 1 : null)));
     this.scheduleEmit();
   }
 
@@ -445,71 +491,32 @@ export class ContextsService {
     const focused = active === this.focusDesktop;
     this.focusDesktop = null;
     if (focused) return;
-    const owners = this.store.listContexts().filter((c) => !c.parked && desktopFor(c.key, count) === active);
+    const owners = this.store.listContexts().filter((c) => !c.parked && desktopFor(positionOf(c), count) === active);
     if (owners.length === 1) this.activeContextId = owners[0].id;
   }
 
-  private autoMatch(w: SnapshotWindow): Match | null {
-    return matchWindow(w, this.match.matchables, this.match.titles);
-  }
-
-  /**
-   * Owner assignments are never touched. With onlyNew (every snapshot), a window that is already sorted
-   * moves only on a strong signal for another context, and never if it is a browser: its title follows
-   * the active tab, and a window must not jump because the owner looked at another project's page.
-   */
   private sortWindows(windows: readonly SnapshotWindow[], opts: { onlyNew: boolean }): number {
     const assignments = this.store.getAssignments();
-    const keptUnsorted = this.store.ownerUnsorted();
+    const parked = new Set(this.store.listContexts().filter((r) => r.parked).map((r) => r.id));
+    const changes = assignmentChanges(windows, assignments, this.store.ownerUnsorted(), this.match, parked, opts.onlyNew);
     const at = new Date(this.now()).toISOString();
     let changed = 0;
     for (const w of windows) {
-      if (keptUnsorted.has(w.key)) continue;
-      const existing = assignments.get(w.key);
-      if (existing?.source === 'owner') {
-        nameChromeWindow(this.store, this.commands, w, existing.contextId);
+      const old = assignments.get(w.key);
+      const next = changes.get(w.key);
+      if (next === null) {
+        this.store.clearAssignment(w.key);
+        changed++; // Reapply visibility so a newly unsorted browser window is no longer hidden.
         continue;
       }
-      const isBrowser = w.browser !== null || isBrowserBundle(w.bundleId);
-      if (existing && isBrowser && this.reasonGone(w, existing.contextId)) {
-        this.reassignStale(w, at);
-        continue;
+      if (next) {
+        this.store.setAssignment(w.key, next.contextId, 'auto', at, next.reason!);
+        if (old?.contextId !== next.contextId) changed++;
       }
-      const match = this.autoMatch(w);
-      if (!match) continue;
-      const movable = !existing || !opts.onlyNew || (match.strong && !isBrowser);
-      if (existing?.contextId !== match.contextId) {
-        if (!movable) continue;
-        this.store.setAssignment(w.key, match.contextId, 'auto', at, match.reason);
-        changed += 1;
-      } else if (existing.reason !== match.reason) {
-        this.store.setAssignment(w.key, match.contextId, 'auto', at, match.reason);
-      }
-      nameChromeWindow(this.store, this.commands, w, match.contextId);
+      const id = next?.contextId ?? old?.contextId;
+      if (id && !parked.has(id) && (next || old?.source === 'owner')) nameChromeWindow(this.store, this.commands, w, id);
     }
     return changed;
-  }
-
-  /**
-   * True when nothing in the window's tabs or title points at the context it was auto-sorted into any more.
-   * Only for windows whose tabs can be read: with the active tab's title alone, switching tabs would move it.
-   */
-  private reasonGone(w: SnapshotWindow, contextId: string): boolean {
-    if (!w.browser || w.browser.tabs.length === 0) return false;
-    const own = this.match.matchables.filter((c) => c.id === contextId);
-    if (own.length === 0) return false; // matchables not loaded yet: decide nothing
-    return matchWindow(w, own, this.match.titles) === null;
-  }
-
-  /** Data only: the window is not carried or hidden while the owner may be looking at it. */
-  private reassignStale(w: SnapshotWindow, at: string): void {
-    const match = this.autoMatch(w);
-    if (!match) {
-      this.store.clearAssignment(w.key);
-      return;
-    }
-    this.store.setAssignment(w.key, match.contextId, 'auto', at, match.reason);
-    nameChromeWindow(this.store, this.commands, w, match.contextId);
   }
 
   /** Re-applies the active context after sorting changed. Never takes focus: the owner may be typing. */
@@ -558,6 +565,13 @@ export class ContextsService {
     );
   }
 
+  private requireWindow(key: string): SnapshotWindow {
+    this.requireApp();
+    const win = this.snapshot?.windows.find((w) => w.key === key);
+    if (!win) throw new ContextsError(404, 'Window not found. It may have closed.');
+    return win;
+  }
+
   private requireContext(id: string): ContextRow {
     const ctx = this.store.getContext(id);
     if (!ctx) throw new ContextsError(404, `Context not found: ${id}`);
@@ -566,7 +580,7 @@ export class ContextsService {
 
   createTopic(name: string): ContextRow {
     const row = this.store.insertContext({
-      id: crypto.randomUUID(), name, folder: null, key: this.store.nextFreeKey(),
+      id: crypto.randomUUID(), name, folder: null, ...this.arrangements.next(this.desktopCount()),
       color: PALETTE[this.store.listContexts().length % PALETTE.length], parked: false,
       created_at: new Date(this.now()).toISOString(), last_active_at: null,
     });
@@ -574,30 +588,31 @@ export class ContextsService {
     return row;
   }
 
-  /**
-   * A key is the context's ⌥N and its Desktop N. Taking a key another context holds swaps the two; then both
-   * contexts' windows are carried to their new desktops (only while the Mac app is connected).
-   */
-  patchContext(id: string, patch: { name?: string; color?: string; key?: number | null; layoutId?: string | null }): ContextRow {
-    const before = this.requireContext(id);
-    const { layoutId, ...rest } = patch;
-    const holder = patch.key == null ? undefined : this.store.listContexts().find((c) => c.key === patch.key && c.id !== id);
-    if (layoutId !== undefined) this.layouts.checkContextRef(layoutId);
-    // Everything is checked: write all or nothing. The unique key index needs this context's key freed first.
-    const updated = this.deps.db.transaction(() => {
-      if (layoutId !== undefined) this.layouts.setContextLayout(id, layoutId);
-      if (holder) {
-        this.store.updateContext(id, { key: null });
-        this.store.updateContext(holder.id, { key: before.key });
-      }
-      return this.store.updateContext(id, rest) as ContextRow;
-    });
-    if (patch.key !== undefined && patch.key !== before.key && this.appConnected()) {
-      this.carryContexts(new Set(holder ? [id, holder.id] : [id]));
+  async removeContext(id: string, discardParked = 0): Promise<void> {
+    await this.refresh();
+    const row = this.requireContext(id);
+    const saved = this.store.listParked(id);
+    if ((row.parked ? saved.length : 0) !== discardParked) {
+      throw new ContextsError(409, 'The saved Chrome windows changed. Review them before removing this context.');
+    }
+    this.store.removeContext(row, this.now());
+    this.windowMoves.clear();
+    this.opens.forget(saved);
+    if (this.activeContextId === id) this.releaseActive(this.appConnected());
+    else if (this.appConnected()) this.reshowActive();
+    this.scheduleEmit();
+  }
+
+  /** Carry just the changed projects, including the other half of a swap. */
+  patchContext(id: string, patch: PatchContextDto): ContextRow {
+    const { row, moved } = this.arrangements.patch(this.requireContext(id), patch, this.desktopCount());
+    if (moved.size) this.windowMoves.clear();
+    if (moved.size && this.appConnected()) {
+      this.carryContexts(moved);
       this.reshowActive();
     }
     this.scheduleEmit();
-    return updated;
+    return row;
   }
 
   switchTo(id: string): Command {
@@ -611,10 +626,15 @@ export class ContextsService {
     return command;
   }
 
-  showAll(): Command {
-    this.requireApp();
+  private releaseActive(showWindows = this.hiddenKeys.size > 0): void {
     this.activeContextId = null;
     this.hiddenKeys = new Set();
+    if (showWindows) this.commands.enqueue({ type: 'showAll' });
+  }
+
+  showAll(): Command {
+    this.requireApp();
+    this.releaseActive(false);
     const command = this.commands.enqueue({ type: 'showAll' });
     this.scheduleEmit();
     return command;
@@ -622,87 +642,77 @@ export class ContextsService {
 
   /** Saves every browser window's tabs first; only then are close commands queued. */
   park(id: string): { parkedWindows: number } {
-    this.requireContext(id);
+    const ctx = this.requireContext(id);
     this.requireApp();
+    if (ctx.parked) return { parkedWindows: 0 };
     const { windows, saved } = windowsToPark(this.snapshot?.windows ?? [], id, this.store.getAssignments(), this.store.getNames());
-    this.store.saveParked(id, saved, new Date(this.now()).toISOString());
+    this.windowMoves.clear();
+    const previous = this.store.listParked(id);
+    const rows = this.store.saveParked(id, saved, new Date(this.now()).toISOString());
+    this.opens.forget(previous);
     this.store.updateContext(id, { parked: true });
-    if (this.activeContextId === id) this.activeContextId = null;
+    if (this.activeContextId === id) this.releaseActive();
     this.store.rememberWindows([], windows.map((w) => w.key));
-    for (const w of windows) {
+    for (const [index, w] of windows.entries()) {
       this.lastSeen.delete(w.key);
-      this.commands.enqueue({ type: 'closeWindow', windowKey: w.key });
+      const close = this.commands.enqueue({ type: 'closeWindow', windowKey: w.key, urls: saved[index].urls });
+      this.opens.closing(close.seq, rows[index], w.key);
     }
     this.scheduleEmit();
     return { parkedWindows: windows.length };
   }
 
   /**
-   * Reopens saved windows. Saved rows are deleted only when the app acks the open; rows left by an open that
+   * Reopens saved windows. Saved rows are cleared when already open or after an ack; rows left by an open that
    * never acked belong to an unparked context, are not reopened, and are replaced by the next park.
    */
   restore(id: string): { restoredWindows: number } {
     const ctx = this.requireContext(id);
     this.requireApp();
-    const saved = ctx.parked ? this.store.listParked(id) : [];
+    if (!ctx.parked) return { restoredWindows: 0 };
+    const saved = this.opens.toRestore(id, this.store, this.snapshot?.windows ?? []);
     this.store.updateContext(id, { parked: false });
     // With real desktops, go to the context's desktop first so the windows open there. No carry.
     const desktopFirst = this.desktopCount() !== null;
     if (desktopFirst) this.switchTo(id);
     for (const p of saved) {
-      const command = this.enqueueOpenWindow({
+      this.enqueueOpenWindow({
         type: 'openWindow', browser: p.browser, name: p.name, urls: p.urls, contextId: id,
-      });
-      this.pendingParked.set(command.seq, p.id);
+      }, p.id);
     }
     if (!desktopFirst) this.switchTo(id);
     return { restoredWindows: saved.length };
   }
 
-  private readonly pendingParked = new Map<number, number>();
-  private readonly expectedOpens = new Map<number, ExpectedOpen>();
+  private readonly opens = new BrowserOpens();
 
-  private enqueueOpenWindow(body: Extract<CommandBody, { type: 'openWindow' }>): Command {
+  private enqueueOpenWindow(body: Extract<CommandBody, { type: 'openWindow' }>, parkedId?: number): Command {
     const command = this.commands.enqueue(body);
-    this.expectedOpens.set(command.seq, { ...body, until: this.now() + EXPECT_OPEN_MS });
+    this.opens.expect(command.seq, body, this.snapshot?.windows ?? [], this.now(), parkedId);
     return command;
   }
-  /** The app cannot say which window an open made, so new windows that fit are assigned here (reopen.ts). */
-  private claimOpenedWindows(windows: readonly SnapshotWindow[], known: ReadonlySet<string>): void {
-    const { claims, done } = claimOpened(this.expectedOpens, windows, known, this.now());
-    for (const seq of done) this.expectedOpens.delete(seq);
-    const at = new Date(this.now()).toISOString();
-    for (const [key, id] of claims) if (this.store.getContext(id)) this.store.setAssignment(key, id, 'owner', at, REOPENED_REASON);
-  }
-
-  /** Open command seq -> the closeTab to queue once that open succeeds (accepted tab suggestions). */
-  private readonly closeAfterOpen = new Map<number, CommandBody>();
 
   ack(seq: number, ok: boolean, error: string | null, failedKeys: readonly string[] = []): void {
     const command = this.commands.find(seq);
     if (!command) throw new ContextsError(404, `Unknown command: ${seq}`);
-    if (command.type === 'moveWindows') this.noteCarries(command.moves.map((m) => m.windowKey), failedKeys);
+    if (command.type === 'moveWindows') {
+      this.pendingMoves.ack(seq, ok, failedKeys);
+      this.noteCarries(command.moves.map((m) => m.windowKey), failedKeys);
+    }
     if (command.type === 'splitTabs' && this.splitWait?.seq === seq) this.splitWait = { ...this.splitWait, acked: true };
-    const parkedId = this.pendingParked.get(seq);
-    this.pendingParked.delete(seq);
-    if (!ok) this.expectedOpens.delete(seq);
-    const closeTab = this.closeAfterOpen.get(seq);
-    this.closeAfterOpen.delete(seq);
-    if (ok && closeTab) this.commands.enqueue(closeTab);
+    const parked = this.opens.ack(command, ok, this.snapshot?.windows ?? [], this.commands, this.store);
+    if (parked && parked === this.activeContextId) this.releaseActive();
     if (!ok) {
       console.warn(`[contexts] app failed command ${seq} (${command.type}): ${error ?? 'no detail'}`);
       this.lastFailure = { action: command.type, error: error ?? 'no detail', at: new Date(this.now()).toISOString() };
       this.scheduleEmit();
       return;
     }
-    if (this.lastFailure) {
+    if (this.lastFailure?.action === command.type) {
       this.lastFailure = null;
       this.scheduleEmit();
     }
-    if (parkedId !== undefined) {
-      this.store.deleteParked(parkedId);
-      this.scheduleEmit();
-    }
+    if (command.type === 'openWindow') this.scheduleEmit();
   }
 
   /** Failed windows are hidden off-screen from now on; the active context is re-applied so that happens now. */
@@ -712,44 +722,38 @@ export class ContextsService {
     if (failed.length > 0) this.reshowActive();
   }
 
-  /** Owner's Move. The window is carried to the context's desktop at once; the owner stays where they are. */
-  assign(windowKey: string, contextId: string): { moving: boolean; desktop: number | null } {
-    const ctx = this.requireContext(contextId);
-    const win = this.snapshot?.windows.find((w) => w.key === windowKey);
-    this.store.setAssignment(windowKey, contextId, 'owner', new Date(this.now()).toISOString(), OWNER_REASON);
-    if (win?.browser) {
-      for (const tab of win.browser.tabs) {
-        const pattern = learnPattern(tab.url);
-        if (pattern) this.store.learnRule(pattern, contextId);
-      }
-      nameChromeWindow(this.store, this.commands, win, contextId);
-    }
-    this.refreshInBackground('assign');
-    return this.afterMove(windowKey, this.contextDesktop(ctx));
+  assign(windowKey: string, contextId: string) {
+    const { moving, desktop } = this.moveWindows([windowKey], contextId);
+    return { moving, desktop };
   }
 
-  private afterMove(windowKey: string, target: number | null): { moving: boolean; desktop: number | null } {
-    const result = this.carryMoved(windowKey, target);
+  unassign(windowKey: string) {
+    const { moving, desktop } = this.moveWindows([windowKey], null);
+    return { moving, desktop };
+  }
+
+  moveWindows(keys: readonly string[], contextId: string | null) {
+    const ctx = contextId === null ? null : this.requireContext(contextId);
+    if (ctx?.parked) throw new ContextsError(409, 'This context is parked. Restore it before moving windows.');
+    const windows = keys.map((key) => this.requireWindow(key));
+    const desktop = ctx ? this.contextDesktop(ctx) : this.desktopCount();
+    const { moves, undoId } = this.windowMoves.move(windows, contextId, desktop, this.match.detected, this.now());
+    this.afterMove(moves, contextId ? 'assign' : 'unassign');
+    return { moving: moves.length > 0, desktop, undoId };
+  }
+
+  undoMove(undoId: string) {
+    const moves = this.windowMoves.undo(undoId, (key) => this.requireWindow(key), this.now());
+    this.afterMove(moves, 'undo');
+    return { moving: moves.length > 0 };
+  }
+
+  private afterMove(moves: readonly WindowMove[], action: string): void {
+    if (moves.length) this.commands.enqueue({ type: 'moveWindows', moves });
     this.reshowActive();
-    if (result.moving) this.tidyChanged([{ windowKey, desktop: target as number }]);
+    this.tidyChanged(moves);
+    this.refreshInBackground(action);
     this.scheduleEmit();
-    return result;
-  }
-
-  /**
-   * The owner moved a window to Unsorted. Auto-sort leaves it there, and the rules its tabs taught the old
-   * context are forgotten so they don't pull it (or its twins) straight back.
-   */
-  unassign(windowKey: string): { moving: boolean; desktop: number | null } {
-    const previous = this.store.getAssignments().get(windowKey)?.contextId;
-    const win = this.snapshot?.windows.find((w) => w.key === windowKey);
-    const forget = previous === undefined ? [] : (win?.browser?.tabs ?? [])
-      .map((t) => learnPattern(t.url))
-      .filter((p): p is string => p !== null)
-      .map((pattern) => ({ pattern, contextId: previous }));
-    this.store.unsortWindow(windowKey, new Date(this.now()).toISOString(), forget);
-    this.refreshInBackground('unassign');
-    return this.afterMove(windowKey, this.desktopCount());
   }
 
   /** Brings one window to the front. Hides nothing and leaves the active context as it is. */
@@ -765,9 +769,7 @@ export class ContextsService {
   }
 
   renameWindow(windowKey: string, name: string): void {
-    this.requireApp();
-    const win = this.snapshot?.windows.find((w) => w.key === windowKey);
-    if (!win) throw new ContextsError(404, 'Window not found. Is the Switchyard Mac app running?');
+    const win = this.requireWindow(windowKey);
     if (!canBeNamed(win.bundleId)) throw new ContextsError(400, `Only Chrome windows can be renamed; this is ${win.app}`);
     this.store.setName(windowKey, name, 'owner');
     this.commands.enqueue({ type: 'nameWindow', windowKey, name });
@@ -791,8 +793,8 @@ export class ContextsService {
       ? { type: 'openTab', windowKey: target.key, url: tab.url }
       : { type: 'openWindow', browser: source.app, name: ctx.name, urls: [tab.url], contextId: ctx.id };
     // The source tab closes only once the app acks the open: a failed open must not lose the tab.
-    const opened = open.type === 'openWindow' ? this.enqueueOpenWindow(open) : this.commands.enqueue(open);
-    this.closeAfterOpen.set(opened.seq, { type: 'closeTab', windowKey: source.key, tabId: tab.id });
+    this.opens.moveTab({ type: 'closeTab', windowKey: source.key, tabId: tab.id, url: tab.url },
+      () => open.type === 'openWindow' ? this.enqueueOpenWindow(open) : this.commands.enqueue(open), this.now());
     this.scheduleEmit();
   }
 }

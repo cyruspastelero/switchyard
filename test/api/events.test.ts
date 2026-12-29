@@ -93,6 +93,16 @@ describe('GET /api/events', () => {
     expect(data.length).toBeGreaterThanOrEqual(1);
   });
 
+  it('filters_by_agent_before_paginating', async () => {
+    for (const id of ['one', 'two', 'one', 'three']) {
+      await post('/api/events', { session_id: 'filter', agent_id: id, event_type: 'PreToolUse', tool_name: 'Read' });
+    }
+    const events = await (await f(BASE + '/api/events?agent_id=filter%3Aone&limit=2')).json();
+    expect(events.map((event: { agent_id: string }) => event.agent_id)).toEqual(['filter:one', 'filter:one']);
+    const older = await (await f(BASE + '/api/events?agent_id=filter%3Aone&limit=1&offset=1')).json();
+    expect(older[0].id).toBe(events[1].id);
+  });
+
   it('respects limit parameter', async () => {
     const res = await f(`${BASE}/api/events?limit=1`);
     const data = await res.json();
@@ -177,5 +187,36 @@ describe('auto-mission creation', () => {
     expect(junkMission).toBeUndefined();
     // Count should not have grown (or may have grown by cwd fallback — but no cwd provided here)
     expect(after.length).toBe(beforeCount);
+  });
+});
+
+describe('finishing a turn', () => {
+  it('a_subagent_stop_completes_its_mission_and_releases_work_that_depends_on_it', async () => {
+    const source = { session_id: 'group', agent_id: 'worker' };
+    await post('/api/events', { ...source, event_type: 'SubagentStart', tool_input: { description: 'Organize test reports' } });
+    const tasks = async () => (await f(BASE + '/api/missions')).json() as Promise<{ id: string; title: string; status: string }[]>;
+    const first = (await tasks()).find((m) => m.title === 'Organize test reports')!;
+    expect(first.status).toBe('active');
+    const next = await f(BASE + '/api/missions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Check the collected reports', depends_on: [first.id] }),
+    });
+    expect(next.status).toBe(201);
+    const dependent = await next.json();
+    expect(dependent.status).toBe('blocked');
+    await post('/api/events', { ...source, event_type: 'SubagentStop' });
+    const after = await tasks();
+    expect(after.find((m) => m.id === first.id)?.status).toBe('completed');
+    expect(after.find((m) => m.id === dependent.id)?.status).toBe('queued');
+    expect((await (await f(BASE + '/api/agents/group%3Aworker')).json()).status).toBe('idle');
+  });
+
+  it('a_finished_turn_appears_idle_until_the_next_tool_starts', async () => {
+    const source = { session_id: 'turns', agent_id: 'main' };
+    const read = async () => (await f(BASE + '/api/agents/turns%3Amain')).json();
+    await post('/api/events', { ...source, event_type: 'Stop' });
+    expect((await read()).status).toBe('idle');
+    await post('/api/events', { ...source, event_type: 'PreToolUse', tool_name: 'Read' });
+    expect((await read()).status).toBe('active');
   });
 });

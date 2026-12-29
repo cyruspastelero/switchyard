@@ -1,8 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import crypto from 'node:crypto';
-import { insertEvent, getEvents, getMissions, updateMission } from '../db.ts';
+import { insertEvent, getEvents, getAgentEvents, getMissions, updateMission } from '../db.ts';
 import { agentTracker } from '../services/agent-tracker.ts';
-import { createMission as engineCreateMission, MissionEngineError } from '../services/mission-engine.ts';
+import { completeMission, createMission as engineCreateMission, MissionEngineError } from '../services/mission-engine.ts';
+import { isTurnEnd } from '../tool-calls.ts';
 import { eventBus } from '../services/event-bus.ts';
 import { parseBody, sendJson, parseQuery } from './utils.ts';
 import { minimizeToolInput, minimizeToolOutput } from '../services/event-privacy.ts';
@@ -44,12 +45,11 @@ function autoMission(
   try {
     // On Stop: complete any active mission for this agent
     const eventLower = eventType.toLowerCase();
-    if (eventLower === 'stop') {
+    if (isTurnEnd(eventType)) {
       const missions = getMissions();
       for (const m of missions) {
         if (m.assigned_agent_id === compositeId && m.status === 'active') {
-          updateMission(m.id, { status: 'completed', completed_at: new Date().toISOString() });
-          eventBus.emit('mission:update', { ...m, status: 'completed', completed_at: new Date().toISOString() });
+          completeMission(m.id, m.result ?? '');
         }
       }
       agentMissionCreated.delete(compositeId);
@@ -291,8 +291,11 @@ function handleGetEvents(url: string, res: ServerResponse): void {
   const limit = Math.min(Math.max(parseInt(query.limit ?? '100', 10) || 100, 1), 1000);
   const offset = Math.max(parseInt(query.offset ?? '0', 10) || 0, 0);
 
-  // Note: getEvents in db.ts accepts (limit, offset) — agent_id filtering
-  // can be added later via a dedicated query if needed.
-  const events = getEvents(limit, offset);
+  const agent = query.agent_id;
+  if (agent !== undefined && (!agent.trim() || agent.length > 2 * ID_MAX + 1)) {
+    sendJson(res, 400, { error: 'Invalid agent_id' });
+    return;
+  }
+  const events = agent ? getAgentEvents(agent, limit, offset) : getEvents(limit, offset);
   sendJson(res, 200, events);
 }

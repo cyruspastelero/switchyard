@@ -82,7 +82,7 @@ struct MenuPanelView: View {
     @FocusState private var searchFocused: Bool
 
     private var rows: [ContextDTO] { MenuPanelLogic.visibleRows(state.contexts, query: query) }
-    private static let rowHeight: CGFloat = 44
+    private static let rowSpacing: CGFloat = 2
     private static let maxVisibleRows = 7
 
     var body: some View {
@@ -91,7 +91,7 @@ struct MenuPanelView: View {
                                                          startCommand: MenuStatus.startCommand(bundledEntry: MenuStatus.bundledServerEntry)),
                             actionProblem: state.actionProblem, requestAccessibility: actions.requestAccessibility)
             if state.online {
-                searchField
+                if !state.contexts.isEmpty { searchField }
                 contextList
                 strayRow
                 unsortedRow
@@ -113,7 +113,7 @@ struct MenuPanelView: View {
     private func reset() {
         query = ""
         selection = nil
-        searchFocused = true
+        searchFocused = !state.contexts.isEmpty
     }
 
     private func pick(_ id: String) {
@@ -147,12 +147,13 @@ struct MenuPanelView: View {
         if state.contexts.isEmpty {
             emptyNote(MenuStatus.lines(serverProblem: nil, trusted: true, contextCount: 0))
         } else if visible.isEmpty {
-            emptyNote(["No matching context"])
+            emptyNote([query.isEmpty ? "Restore a parked context in the dashboard." : "No matching context"])
         } else if visible.count > Self.maxVisibleRows {
+            let count = CGFloat(Self.maxVisibleRows)
             ScrollViewReader { proxy in
                 ScrollView { rowStack(visible) }
-                    .frame(height: Self.rowHeight * CGFloat(Self.maxVisibleRows) + 8)
-                    .onChange(of: selection) { if let s = selection { proxy.scrollTo(visible[s].id) } }
+                    .frame(height: ContextRow.height * count + Self.rowSpacing * (count - 1))
+                    .onChange(of: selection) { if let s = selection, visible.indices.contains(s) { proxy.scrollTo(visible[s].id) } }
             }
         } else {
             rowStack(visible)
@@ -160,7 +161,7 @@ struct MenuPanelView: View {
     }
 
     private func rowStack(_ visible: [ContextDTO]) -> some View {
-        VStack(spacing: 2) {
+        VStack(spacing: Self.rowSpacing) {
             ForEach(Array(visible.enumerated()), id: \.element.id) { index, c in
                 ContextRow(context: c, active: c.id == state.activeContextId, selected: index == selection) {
                     pick(c.id)
@@ -184,13 +185,13 @@ struct MenuPanelView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func actionRow(_ text: String, button: String, action: @escaping () -> Void) -> some View {
+    private func actionRow(_ text: String, button: String, requiresAccess: Bool = true, action: @escaping () -> Void) -> some View {
         HStack(spacing: 4) {
             Text(text).foregroundStyle(.secondary)
             Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
             Button(button, action: action)
                 .buttonStyle(.link)
-                .disabled(!state.trusted)
+                .disabled(requiresAccess && !state.trusted)
                 .accessibilityLabel("\(button) \(text)")
             Spacer(minLength: 0)
         }
@@ -207,22 +208,21 @@ struct MenuPanelView: View {
     }
 
     private var tidyRow: some View {
-        HStack(spacing: 8) {
-            Button("Tidy this desktop", action: actions.tidy)
-                .buttonStyle(.link)
-                .disabled(!state.trusted || state.sortProgress != nil)
+        HStack(spacing: 6) {
+            Button("Tidy  ⌥T", action: actions.tidy)
+                .accessibilityLabel("Tidy this desktop, Option T")
+                .help("Lay out the windows on this desktop")
             if state.canUndoTidy {
-                Button("Undo tidy", action: actions.undoTidy).buttonStyle(.link)
+                Button("Undo tidy", action: actions.undoTidy)
             }
-            Button("Save layout…", action: actions.saveLayout)
-                .buttonStyle(.link)
-                .disabled(!state.trusted || state.sortProgress != nil)
-                .help("Save where the windows on this desktop are now")
             Spacer(minLength: 0)
-            Text("⌥T").foregroundStyle(.secondary).accessibilityLabel("Option T")
+            Button("Save layout…", action: actions.saveLayout)
+                .help("Save where the windows on this desktop are now")
         }
-        .font(.subheadline)
-        .padding(.horizontal, 8)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(!state.trusted || state.sortProgress != nil)
+        .padding(.horizontal, 6)
     }
 
     @ViewBuilder private var unsortedRow: some View {
@@ -235,7 +235,7 @@ struct MenuPanelView: View {
             actionRow(text, button: "Sort now", action: actions.sortWindows)
         } else if let text = MenuPanelLogic.unsortedText(state.unsortedCount) {
             // Sorting can't place a window that matches no context; it needs the owner to pick one.
-            actionRow(text, button: "Assign…", action: actions.openDashboard)
+            actionRow(text, button: "Assign…", requiresAccess: false, action: actions.openDashboard)
         }
     }
 

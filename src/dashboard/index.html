@@ -15,14 +15,11 @@
 </head>
 <body class="view-contexts">
 
-  <!-- Scanline overlay (subtle) -->
-  <div id="scanlines"></div>
-
   <!-- Header bar -->
   <header id="header">
     <div class="header-left">
-      <span class="logo-icon">&#9678;</span>
-      <span class="logo">SWITCHYARD</span>
+      <img class="logo-icon" src="/icon.svg" alt="" width="30" height="30">
+      <h1 class="logo">Switchyard</h1>
       <div class="view-tabs" role="group" aria-label="View">
         <button type="button" id="view-tab-contexts" class="view-tab active" aria-pressed="true">Contexts <span class="view-tab-count" id="contexts-badge" title="Contexts waiting on you" hidden>0</span></button>
         <button type="button" id="view-tab-overview" class="view-tab" aria-pressed="false">Activity</button>
@@ -38,32 +35,36 @@
       <span class="stat">Uptime <span id="uptime">00:00:00</span></span>
     </div>
     <div class="header-right">
-      <button id="security-btn" class="security-shield" title="Security status">
-        <span class="shield-icon">&#9741;</span>
-        <span class="shield-label">SECURE</span>
+      <button id="security-btn" class="security-shield" title="Security status (s)" aria-labelledby="security-label security-count" aria-haspopup="dialog" aria-controls="security-overlay">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M12 2 3 6v6c0 5 6 9 9 10 3-1 9-5 9-10V6Z"/>
+          <path d="m8 12 3 3 5-6"/>
+        </svg>
+        <span class="shield-label" id="security-label">Security</span>
         <span class="shield-count" id="security-count">0</span>
       </button>
-      <button type="button" class="kbd-hint" title="Help and shortcuts (?)" aria-label="Help and shortcuts" aria-haspopup="dialog" aria-controls="kbd-help">?<span class="kbd-hint-label" aria-hidden="true"> HELP</span></button>
+      <button type="button" class="kbd-hint" title="Help and shortcuts (?)" aria-label="Help and shortcuts" aria-haspopup="dialog" aria-controls="kbd-help">?<span class="kbd-hint-label" aria-hidden="true"> Help</span></button>
       <span id="connection-status" class="conn-status disconnected">
         <span class="conn-dot"></span>
-        <span class="conn-text">DISCONNECTED</span>
+        <span class="conn-text">Server offline</span>
       </span>
     </div>
   </header>
 
-  <!-- Main 2-column grid -->
-  <main id="main-grid">
+  <main>
+  <!-- Activity grid -->
+  <div id="main-grid">
 
     <!-- Left column: Agents + Send Message -->
     <div id="left-col" class="mobile-visible">
       <section id="agents-panel" class="panel active-panel" data-panel="agents">
         <div class="panel-header">
-          <span class="panel-title"><span class="panel-chevron">&#9656;</span> AGENTS</span>
+          <button type="button" class="panel-title" aria-expanded="true" aria-controls="agents-list"><span class="panel-chevron" aria-hidden="true">&#9656;</span> Agents</button>
           <div class="agent-filters" id="agent-filters">
-            <button class="agent-filter-btn active" data-filter="active" title="Agents seen in the last 24 hours">ACTIVE</button>
-            <button class="agent-filter-btn" data-filter="idle" title="Idle agents seen in the last 24 hours">IDLE</button>
-            <button class="agent-filter-btn" data-filter="all" title="Every agent, including old ones">ALL</button>
-            <button class="agent-clear-btn" id="clear-old-agents" title="Remove disconnected agents">clear old</button>
+            <button class="agent-filter-btn active" data-filter="active" title="Agents seen in the last 24 hours">Recent</button>
+            <button class="agent-filter-btn" data-filter="idle" title="Idle agents seen in the last 24 hours">Idle</button>
+            <button class="agent-filter-btn" data-filter="all" title="Every agent, including old ones">All</button>
+            <button class="agent-clear-btn" id="clear-old-agents" title="Remove disconnected agents">Clear old</button>
           </div>
           <span class="panel-badge" id="agents-badge">0</span>
         </div>
@@ -78,12 +79,12 @@
       <!-- Inline instruction input -->
       <section id="command-section" class="panel">
         <div class="panel-header" style="cursor:default">
-          <span class="panel-title"><span class="panel-chevron" style="transform:rotate(90deg)">&#9656;</span> INSTRUCT</span>
-          <span class="command-target" id="command-target">no target</span>
+          <span class="panel-title">Instruction</span>
+          <span class="command-target" id="command-target">No agent selected</span>
         </div>
         <div class="command-body">
-          <span class="command-prompt">&gt;_</span>
-          <input type="text" id="command-input" placeholder="Select an agent first..." disabled>
+          <input type="text" id="command-input" aria-label="Instruction for selected agent" placeholder="Select an agent first" disabled>
+          <button type="button" id="command-send" disabled>Send</button>
         </div>
         <div id="instruction-log"></div>
       </section>
@@ -93,7 +94,7 @@
     <div id="right-col">
       <section id="missions-panel" class="panel" data-panel="missions">
         <div class="panel-header">
-          <span class="panel-title"><span class="panel-chevron">&#9656;</span> MISSIONS</span>
+          <button type="button" class="panel-title" aria-expanded="true" aria-controls="missions-list"><span class="panel-chevron" aria-hidden="true">&#9656;</span> Missions</button>
           <span class="panel-badge" id="missions-badge">0</span>
         </div>
         <div class="panel-body" id="missions-list">
@@ -104,25 +105,25 @@
         </div>
         <div class="panel-footer" id="mission-create-bar">
           <div class="mission-footer-row">
-            <button id="clear-done-missions" class="mission-clear-btn">clear done</button>
+            <button id="clear-done-missions" class="mission-clear-btn">Clear completed</button>
             <span class="mission-footer-sep">|</span>
-            <button id="clear-all-missions" class="mission-clear-btn">clear all</button>
+            <button id="clear-all-missions" class="mission-clear-btn">Clear all</button>
           </div>
         </div>
       </section>
 
       <section id="usage-panel" class="panel" data-panel="usage">
         <div class="panel-header">
-          <span class="panel-title"><span class="panel-chevron">&#9656;</span> USAGE</span>
+          <button type="button" class="panel-title" aria-expanded="true" aria-controls="usage-list"><span class="panel-chevron" aria-hidden="true">&#9656;</span> Usage</button>
           <div class="period-tabs" id="period-tabs">
-            <button class="period-tab active" data-hours="24">24H</button>
-            <button class="period-tab" data-hours="168">7D</button>
-            <button class="period-tab" data-hours="720">30D</button>
-            <button class="period-tab" data-hours="0">ALL</button>
+            <button class="period-tab active" data-hours="24">24h</button>
+            <button class="period-tab" data-hours="168">7d</button>
+            <button class="period-tab" data-hours="720">30d</button>
+            <button class="period-tab" data-hours="0">All</button>
           </div>
           <span class="panel-badge" id="usage-badge">0</span>
         </div>
-        <div class="panel-body" id="usage-list">
+        <div class="panel-body" id="usage-list" tabindex="0" role="region" aria-label="Usage">
           <div class="empty-state">
             <div class="empty-title">No usage yet</div>
             <div class="empty-hint">Tool calls and cost show up here once an agent has worked.</div>
@@ -132,11 +133,11 @@
 
       <section id="timeline-panel" class="panel" data-panel="timeline">
         <div class="panel-header">
-          <span class="panel-title"><span class="panel-chevron">&#9656;</span> TIMELINE</span>
+          <button type="button" class="panel-title" aria-expanded="true" aria-controls="timeline-list"><span class="panel-chevron" aria-hidden="true">&#9656;</span> Timeline</button>
           <button type="button" id="timeline-filter" class="timeline-filter hidden"></button>
-          <span class="panel-badge" id="timeline-badge">0</span>
+          <span class="panel-badge" id="timeline-badge" title="Shows up to 500 recent events">0</span>
         </div>
-        <div class="panel-body" id="timeline-list">
+        <div class="panel-body" id="timeline-list" tabindex="0" role="region" aria-label="Timeline">
           <div class="empty-state">
             <div class="empty-title">No activity yet</div>
             <div class="empty-hint">Every tool call an agent makes is listed here as it happens.</div>
@@ -145,19 +146,32 @@
       </section>
     </div>
 
-  </main>
+  </div>
 
   <!-- Contexts view (shown instead of the main grid) -->
   <section id="contexts-view" class="panel active" aria-label="Contexts">
-    <div class="panel-header" style="cursor:default">
-      <span class="panel-title">CONTEXTS</span>
+    <div class="ctx-toolbar">
+      <label class="ctx-search">
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="8" cy="8" r="6"/><path d="m13 13 5 5"/>
+        </svg>
+        <input type="search" id="contexts-search" aria-label="Find a context, app or window" placeholder="Find a context, app or window" autocomplete="off">
+      </label>
+      <button id="contexts-unsorted" class="ctx-btn" aria-pressed="false">Unsorted</button>
+      <button id="contexts-select" class="ctx-btn" aria-pressed="false" disabled>Select windows</button>
       <span class="ctx-head-acts">
-        <button type="button" id="contexts-new" class="ctx-btn" disabled title="Make a context and choose its windows">New context</button>
-        <button type="button" id="contexts-show-all" class="ctx-btn" disabled title="Bring back every window Switchyard has hidden">Show all windows</button>
+        <button type="button" id="contexts-show-all" class="ctx-btn" disabled>Show all windows</button>
+        <button type="button" id="contexts-new" class="ctx-btn" disabled>+ New context</button>
         <button type="button" id="contexts-sort" class="ctx-btn" disabled>Sort windows</button>
       </span>
     </div>
-    <div class="panel-body" id="contexts-body" aria-live="polite">
+    <div id="window-selection" hidden>
+      <span id="selected-count" role="status"></span>
+      <select id="selection-target" class="ctx-select" aria-label="Move selected windows to"></select>
+      <button class="ctx-btn primary" id="selection-move">Move</button>
+    </div>
+    <div id="contexts-feedback"></div>
+    <div class="panel-body" id="contexts-body">
       <div class="ctx-loading" role="status">
         <span class="sr-only">Loading contexts…</span>
         <div class="ctx-skel ctx-skel-summary"></div>
@@ -171,31 +185,33 @@
     </div>
   </section>
 
+  </main>
+
   <!-- Mobile tab bar -->
   <nav id="mobile-tabs" aria-label="Views">
     <div class="mobile-tab-bar">
       <button class="mobile-tab active" data-tab="contexts">
-        <span class="mobile-tab-icon" aria-hidden="true">&#9638;</span>
+        <svg class="mobile-tab-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
         <span class="mobile-tab-label">Contexts</span>
         <span class="mobile-tab-count" id="mob-contexts-count" title="Waiting on you" hidden>0</span>
       </button>
       <button class="mobile-tab" data-tab="agents">
-        <span class="mobile-tab-icon" aria-hidden="true">&#9679;</span>
+        <svg class="mobile-tab-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="8" r="4"/><path d="M3 21v-2a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v2M16 5a4 4 0 0 1 0 7m2 2a6 6 0 0 1 3 5v2"/></svg>
         <span class="mobile-tab-label">Agents</span>
         <span class="mobile-tab-count" id="mob-agent-count">0</span>
       </button>
       <button class="mobile-tab" data-tab="missions">
-        <span class="mobile-tab-icon" aria-hidden="true">&#9633;</span>
+        <svg class="mobile-tab-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7 12 3 3 7-7"/></svg>
         <span class="mobile-tab-label">Missions</span>
         <span class="mobile-tab-count" id="mob-mission-count">0</span>
       </button>
       <button class="mobile-tab" data-tab="usage">
-        <span class="mobile-tab-icon" aria-hidden="true">&#9632;</span>
+        <svg class="mobile-tab-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10m8 10V4m8 16v-6"/></svg>
         <span class="mobile-tab-label">Usage</span>
         <span class="mobile-tab-count" id="mob-usage-count" hidden>0</span>
       </button>
       <button class="mobile-tab" data-tab="timeline">
-        <span class="mobile-tab-icon" aria-hidden="true">&#9671;</span>
+        <svg class="mobile-tab-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
         <span class="mobile-tab-label">Timeline</span>
         <span class="mobile-tab-count" id="mob-event-count" hidden>0</span>
       </button>
@@ -270,22 +286,14 @@
         <button type="button" class="kbd-close" aria-label="Close help">&times;</button>
       </div>
 
-      <div class="help-section-title">Getting Started</div>
+      <div class="help-section-title">Organize windows</div>
       <div class="help-text">
-        <p>1. Run the server at login: <code>node src/index.ts install-service</code> (or <code>node src/index.ts</code> in a terminal).</p>
-        <p>2. Optional, for Claude Code agents: <code>node src/index.ts install</code>, then run <code>claude</code> in any terminal.</p>
-        <p>3. Open the Switchyard menu bar app and press Sort. Each project's windows go to its own desktop.</p>
-      </div>
-
-      <div class="help-section-title">Contexts</div>
-      <div class="help-text">
-        <p><strong>Cards</strong>: one per project. Switch shows its desktop, Park saves and closes its windows, Restore brings them back, Tidy lays them out.</p>
-        <p><strong>Desktop select</strong>: picks which desktop and <kbd>&#8997;</kbd> key a project uses. Picking a taken one swaps the two.</p>
-        <p><strong>Sort</strong>: carries every window to its project's desktop. Unsorted windows go to the shared (last) desktop.</p>
-        <p><strong>Desktops</strong>: every desktop with its owner. Go shows it; Close removes an empty one. Tick several to close them at once.</p>
-        <p><strong>Layouts</strong>: arrange a desktop by hand, press Save layout, and Tidy puts windows back there.</p>
-        <p><strong>Drag a window</strong> onto a card, a Desktops row or Unsorted to move it there. Undo shows for 10 seconds. On a phone or with the keyboard, use Move or Assign to instead.</p>
-        <p><strong>New context</strong>: name a project, pick its desktop and tick the windows that belong to it.</p>
+        <p>Open the Switchyard menu bar app to control windows. <strong>New context</strong> creates a project from the windows you choose.</p>
+        <p>Use <strong>Select windows</strong> to move several together. Search as you go. Your picks stay selected. You can also drag a window to a project or desktop. <strong>Undo</strong> is available for 20 seconds after a move.</p>
+        <p>Click a desktop tile to go there. Drag a project name to a different tile to swap desktops, or choose a desktop on its card.</p>
+        <p><strong>Review sort</strong> shows which windows will move and why. Windows you put in <strong>Unsorted</strong> stay there until you assign them. Press Esc on the Mac to stop a move.</p>
+        <p><strong>Save layout</strong> remembers window positions. Use <strong>Tidy</strong> to apply the layout.</p>
+        <p><strong>Park</strong> saves and closes Chrome windows. <strong>Restore</strong> reopens them. Restore any tabs you want to keep before you remove a context.</p>
       </div>
 
       <div class="help-section-title">Mac shortcuts</div>
@@ -297,10 +305,10 @@
 
       <div class="help-section-title">Panels</div>
       <div class="help-text">
-        <p><strong>Agents</strong> &mdash; Click an agent to filter timeline and send instructions. Shows live tool activity, diff stats (+/-), files touched, and session duration.</p>
-        <p><strong>Missions</strong> &mdash; One per project an agent starts work in. Open a mission to mark it done, reopen it, or delete it.</p>
-        <p><strong>Usage</strong> &mdash; Real API costs from Claude Code logs. Switch periods (24H/7D/30D/All). Shows token breakdown, cost by model, context window health for active sessions, and cache hit rate.</p>
-        <p><strong>Timeline</strong> &mdash; Click any event row to expand full tool input/output. Select an agent to show only its events.</p>
+        <p>Select an <strong>agent</strong> to filter Timeline and Usage. Enter an instruction and press Send. The agent receives it on its next tool call.</p>
+        <p>Open a <strong>mission</strong> to mark it complete, reopen it or delete it.</p>
+        <p><strong>Usage</strong> estimates costs from token counts in Claude Code logs. With an agent selected or logs unavailable, it uses tool calls. Choose 24h, 7d, 30d or All.</p>
+        <p>Expand a <strong>timeline</strong> event to read the recorded input or output. A tool call can have a start and a separate finish or failure.</p>
       </div>
 
       <div class="help-section-title">Alerts</div>
@@ -313,39 +321,18 @@
         <p>Enable browser notifications to get alerts even when this tab is in the background.</p>
       </div>
 
-      <div class="help-section-title">Dashboard shortcuts (Activity view)</div>
+      <div class="help-section-title">Dashboard shortcuts</div>
       <div class="kbd-grid">
         <kbd>Tab</kbd><span class="kbd-desc">Move between controls and rows</span>
         <kbd>[ / ]</kbd><span class="kbd-desc">Previous / next panel</span>
         <kbd>j / k</kbd><span class="kbd-desc">Navigate rows</span>
         <kbd>Enter</kbd><span class="kbd-desc">Select agent / expand mission or event</span>
         <kbd>&rarr; / &larr;</kbd><span class="kbd-desc">Show / hide an agent's subagents</span>
-        <kbd>i</kbd><span class="kbd-desc">Send instruction to agent</span>
-        <kbd>/</kbd><span class="kbd-desc">Clear timeline filter</span>
+        <kbd>i</kbd><span class="kbd-desc">Focus the instruction box</span>
+        <kbd>/</kbd><span class="kbd-desc">Clear the agent filter</span>
+        <kbd>s</kbd><span class="kbd-desc">Toggle Security</span>
         <kbd>Esc</kbd><span class="kbd-desc">Cancel / close</span>
         <kbd>?</kbd><span class="kbd-desc">Toggle this help</span>
-      </div>
-
-      <div class="help-section-title">Agent Actions</div>
-      <div class="help-text">
-        <p>&bull; <strong>Hover an agent</strong> to see quick-action buttons: <strong>Copy Path</strong> (working directory) and <strong>Copy ID</strong> (session ID).</p>
-        <p>&bull; <strong>Click an agent</strong> to select it, filter the timeline, and enable the instruction input.</p>
-        <p>&bull; Use the copied path to find the right terminal window (e.g. Cmd+Tab and match the folder name).</p>
-      </div>
-
-      <div class="help-section-title">Mission Actions</div>
-      <div class="help-text">
-        <p>&bull; <strong>Click a mission</strong> to expand it and see action buttons.</p>
-        <p>&bull; <strong>Open</strong>: Done marks it complete; Delete removes it.</p>
-        <p>&bull; <strong>Done</strong>: Reopen puts it back on the list.</p>
-      </div>
-
-      <div class="help-section-title">Tips</div>
-      <div class="help-text">
-        <p>&bull; Set <code>SWITCHYARD_COST_PER_TOOL_CALL=0.01</code> to adjust estimated costs when JSONL logs aren't available.</p>
-        <p>&bull; Data persists in <code>~/.switchyard/data.db</code> &mdash; survives restarts.</p>
-        <p>&bull; Real costs are read from <code>~/.claude/projects/</code> JSONL session logs.</p>
-        <p>&bull; The secret scanner checks every tool output for leaked API keys, tokens, and private keys.</p>
       </div>
 
       <div class="kbd-footer">Press <kbd>?</kbd> or <kbd>Esc</kbd>, or click outside, to close</div>
@@ -364,6 +351,7 @@
   <script src="/picker.js"></script>
   <script src="/dragdrop.js"></script>
   <script src="/new-context.js"></script>
+  <script src="/organizer.js"></script>
   <script src="/contexts.js"></script>
   <script src="/security.js"></script>
 </body>

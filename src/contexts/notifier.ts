@@ -11,6 +11,7 @@ export class ViewNotifier {
   private lastJson = '';
   private timer: ReturnType<typeof setTimeout> | null = null;
   private tick: ReturnType<typeof setInterval> | null = null;
+  private expiry: ReturnType<typeof setTimeout> | null = null;
   private readonly onBus = (): void => this.schedule();
 
   private readonly compute: () => Promise<ContextsView>;
@@ -32,8 +33,10 @@ export class ViewNotifier {
     eventBus.off('event:new', this.onBus);
     if (this.tick) clearInterval(this.tick);
     if (this.timer) clearTimeout(this.timer);
+    if (this.expiry) clearTimeout(this.expiry);
     this.timer = null;
     this.tick = null;
+    this.expiry = null;
   }
 
   subscribe(fn: (view: ContextsView) => void): () => void {
@@ -41,6 +44,18 @@ export class ViewNotifier {
     return () => {
       this.listeners = this.listeners.filter((l) => l !== fn);
     };
+  }
+
+  /** A newly connected dashboard can see an offline view before the next broadcast. */
+  snapshotReceived(freshMs: number, reconnected: boolean): void {
+    if (reconnected) this.lastJson = '';
+    if (this.expiry) clearTimeout(this.expiry);
+    this.expiry = setTimeout(() => {
+      this.expiry = null;
+      this.schedule();
+    }, freshMs);
+    this.expiry.unref?.();
+    this.schedule();
   }
 
   /** One recompute for a burst of calls: a call while one is already waiting joins it. */

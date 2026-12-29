@@ -15,9 +15,11 @@ export interface SecurityEvent {
 }
 
 interface EventBusEvents {
+  "agents": readonly Agent[];
   "agent:update": Agent;
   "event:new": Event;
   "mission:update": Mission;
+  "mission:delete": { readonly id: string };
   "instruction:new": Instruction;
   "instruction:delivered": Instruction;
   "security:event": SecurityEvent;

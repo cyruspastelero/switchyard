@@ -5,9 +5,10 @@ enum ContextFilter {
     /// Case-insensitive substring match on name, status or key; every word must match.
     static func filter(_ contexts: [ContextDTO], query: String) -> [ContextDTO] {
         let words = query.lowercased().split(separator: " ").map(String.init)
-        guard !words.isEmpty else { return contexts }
         return contexts.filter { c in
-            let hay = "\(c.name) \(c.status) \(c.key.map(String.init) ?? "")".lowercased()
+            guard c.status != "parked" else { return false }
+            let desktop = MenuPanelLogic.desktopText(c) ?? ""
+            let hay = "\(c.name) \(c.status) \(c.key.map(String.init) ?? "") \(desktop)".lowercased()
             return words.allSatisfy { hay.contains($0) }
         }
     }
@@ -53,7 +54,11 @@ private struct SwitcherView: View {
             if model.items.isEmpty {
                 Text("No matching context").foregroundStyle(.secondary).padding(14)
             } else {
-                ScrollView { LazyVStack(spacing: 2) { rows } .padding(6) }
+                ScrollViewReader { proxy in
+                    ScrollView { LazyVStack(spacing: 2) { rows }.padding(6) }
+                        .onChange(of: model.selected) { proxy.scrollTo(model.current?.id ?? "") }
+                        .onChange(of: model.query) { proxy.scrollTo(model.current?.id ?? "") }
+                }
             }
         }
         .frame(width: 520, height: 340, alignment: .top)
@@ -65,15 +70,16 @@ private struct SwitcherView: View {
         ForEach(Array(model.items.enumerated()), id: \.element.id) { index, c in
             HStack(spacing: 10) {
                 Image(nsImage: StatusDot.image(hex: c.color))
-                Text(c.name).font(.system(size: 15))
+                Text(c.name).font(.system(size: 15)).lineLimit(1)
                 Spacer()
+                if let desk = MenuPanelLogic.desktopText(c) { Text(desk).foregroundStyle(.secondary).font(.system(size: 12)) }
                 Text(StatusDot.label(c.status)).foregroundStyle(.secondary).font(.system(size: 12))
                 if let k = c.key { Text("⌥\(k)").foregroundStyle(.secondary).font(.system(size: 12, design: .monospaced)) }
             }
             .padding(.horizontal, 10).padding(.vertical, 7)
             .background(index == model.selected ? Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
-            .onHover { if $0 { model.selected = index } }
+            .id(c.id)
             .onTapGesture { onPick(index) }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)

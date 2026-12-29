@@ -13,7 +13,7 @@
     var logic = root.MCContextsLogic;
 
     var api = {
-      capture: function () { return request('POST', '/api/contexts/layouts/capture', {}); },
+      capture: function (name) { return request('POST', '/api/contexts/layouts/capture', { name: name }); },
       rename: function (id, name) { return request('PATCH', '/api/contexts/layouts/' + seg(id), { name: name }); },
       remove: function (id) { return request('DELETE', '/api/contexts/layouts/' + seg(id)); },
       setDefault: function (id) { return request('PATCH', '/api/contexts/settings', { defaultLayoutId: id }); },
@@ -67,10 +67,15 @@
           });
         }),
         button(busy['layout-save'] ? 'Saving…' : 'Save layout', '', 'layout-save', function () {
+          var taken = new Set(d.layouts.map(function (layout) { return layout.name; }));
+          var index = 1;
+          while (taken.has('Layout ' + index)) index++;
+          var name = root.prompt('Save the current desktop layout as', 'Layout ' + index);
+          if (!name || !name.trim()) return;
           act('layout-save', function () {
-            return api.capture().then(function (res) { return { notice: 'Saving the desktop on screen as ' + res.name }; });
+            return api.capture(name.trim()).then(function (res) { return { notice: 'Saving the current layout as ' + res.name }; });
           });
-        }, !control || !!busy['layout-save'], 'Save where the windows on the desktop on screen are now'));
+        }, !control || !!busy['layout-save'], 'Save the window positions on the current desktop'));
       box.appendChild(head);
       if (!d.layouts.length) {
         box.appendChild(h('div', 'ctx-muted', 'Arrange a desktop by hand, then save it. Tidy puts windows back there.'));

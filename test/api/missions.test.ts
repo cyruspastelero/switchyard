@@ -245,3 +245,18 @@ describe('DELETE /api/missions/:id', () => {
     expect(res.status).toBe(404);
   });
 });
+
+it('a_deleted_mission_disappears_for_other_connected_dashboards', async () => {
+  const { eventBus } = await import('../../src/services/event-bus.ts');
+  const { id } = await (await post('/api/missions', { title: 'Gone on every screen' })).json();
+  const removed: string[] = [];
+  const onDelete = (event: { id: string }) => { removed.push(event.id); };
+  eventBus.on('mission:delete', onDelete);
+  try {
+    expect((await f(BASE + '/api/missions/' + id, { method: 'DELETE' })).status).toBe(200);
+    expect((await f(BASE + '/api/missions/' + id, { method: 'DELETE' })).status).toBe(404);
+    expect(removed).toEqual([id]);
+  } finally {
+    eventBus.off('mission:delete', onDelete);
+  }
+});

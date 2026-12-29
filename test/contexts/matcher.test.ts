@@ -234,3 +234,24 @@ describe('real snapshot shapes', () => {
     expect(matchWindow(win, liveContexts, [])).toBeNull();
   });
 });
+
+describe('competing project signals', () => {
+  it('a_port_from_a_child_repo_beats_its_enclosing_workspace', () => {
+    const parent = { id: 'work', name: 'work', folder: '/work', patterns: ['localhost:3001'] };
+    expect(matchUrl('http://localhost:3001/page', [parent, arki])).toBe('arki');
+  });
+
+  it('a_concrete_deployment_beats_a_wildcard_for_a_different_team', () => {
+    const team = { id: 'exact', name: 'tala-clone', folder: null, patterns: ['vercel.com/team/tala-web'] };
+    expect(matchUrl('https://vercel.com/team/tala-web/deploy', [tala, team])).toBe('exact');
+  });
+
+  it('one_chat_or_design_does_not_claim_every_other_chat_or_design', () => {
+    for (const url of ['https://chatgpt.com/c/abc', 'https://claude.ai/chat/abc', 'https://app.slack.com/client/a/b']) {
+      expect(learnPattern(url)).toBeNull();
+    }
+    expect(ruleIsSpecific('chatgpt.com/c')).toBe(false);
+    expect(learnPattern('https://www.figma.com/design/FILE/Page')).toBe('figma.com/design/file');
+    expect(ruleIsSpecific('figma.com/design')).toBe(false);
+  });
+});

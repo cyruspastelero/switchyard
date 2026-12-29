@@ -51,9 +51,19 @@ A source build is signed ad hoc, so macOS asks for Accessibility again after eve
 
 ### Either way
 
-`install` edits `~/.claude/settings.json` and keeps a backup next to it. To undo the steps, run the same command with `uninstall` and `uninstall-service`.
+`install` edits `~/.claude/settings.json` and keeps a backup next to it. If you installed an earlier version, run `install` again to register the hook for failed tool calls. To undo the steps, run the same command with `uninstall` and `uninstall-service`.
 
 If you'd rather not run a background service, start the server by hand (`node src/index.ts`, or the bundled path without `install-service`) and leave the terminal open.
+
+### After an update
+
+Restart the server to load the updated dashboard. For a server set up with `install-service`, use this command.
+
+```bash
+launchctl kickstart -k gui/$(id -u)/ph.pastelero.switchyard.server
+```
+
+If you started the server in Terminal, stop it with Ctrl+C and start it again. Reopen the updated Mac app, reload the dashboard and sign in with the new access code. If Contexts says **View only**, check that you restarted the server for the copy you updated.
 
 ## Use
 
@@ -65,29 +75,31 @@ If you'd rather not run a background service, start the server by hand (`node sr
 | Menu bar icon | Sort windows, tidy, open the dashboard, copy the access code. |
 | <http://localhost:4280> | The dashboard. |
 
-The dashboard has two views. **Contexts** shows one card per project with its desktop, windows and agents. From there you can Sort, move a window to another project, rename Chrome windows, or park a project (close its browser windows and save the tabs for later). **Activity** shows your agents live, a timeline of their tool calls, alerts for stuck or looping agents, and token costs. See [docs/dashboard.md](docs/dashboard.md) for the panels, alerts, shortcuts and environment variables.
+**Contexts** shows each project's desktop, windows and agents. **Activity** shows live agent activity, a timeline, alerts and usage estimates. See [the dashboard guide](docs/dashboard.md) for shortcuts and settings.
 
 The dashboard asks for a 6-digit access code. It changes every time the server starts. Copy it from the menu bar icon, or run `node src/index.ts access-code`. It is printed when you start the server in a terminal, but never written to `~/.switchyard/server.log`; that log is trimmed to about 512 KB on each start.
 
-Windows Switchyard can't place go to the last desktop as Unsorted, and you can assign them by hand. It never re-sorts a window you placed yourself.
+### Organize windows
+
+1. Use **New context** to make a project and choose its windows. Claude Code sessions also create projects automatically.
+2. Search by project, app or window title. **Unsorted** shows windows without a project. Click a window title to bring it forward.
+3. Use **Move** or **Assign to…**, or drag a window to a project card or its desktop tile. For several windows, choose **Select windows**, check the rows, pick a destination and click **Move**. Your selection stays when you change the search.
+4. **Undo** restores the previous assignments and desktops for that move. The dashboard shows it for 20 seconds. A newer move or a display change replaces the undo history. Move a window to **Unsorted** to leave it out of future sorts until you assign it again.
+5. **Review sort** shows the proposed desktop moves before you start. Sort keeps your manual assignments. It can return assigned windows to their project's desktop and move unmatched windows off project desktops to the shared desktop. It skips system windows. Leave the mouse still during the move. Press Esc to stop.
+
+**Park** saves the tabs of a project's Chrome windows and asks Chrome to close them. If Switchyard can't reopen every URL, it stops before closing any windows. It checks the tabs again before closing. Arc and other apps stay open. **Restore** reopens the saved windows. Use Chrome's own save or bookmark controls for unsaved work.
+
+**Remove** frees the shortcut and leaves the windows open in Unsorted. Restore parked Chrome tabs first if you want to keep them. Confirming removal deletes the saved tabs and the project’s learned rules. A new Claude Code session in that folder can create a fresh context.
 
 ### Desktops
 
-A project's key is both its shortcut and its desktop: the project on <kbd>⌥</kbd><kbd>2</kbd> lives on Desktop 2. The last desktop is shared. Unsorted windows go there, and so does any project without a desktop of its own.
+The **Desktops** strip shows which project owns each desktop, how many windows it has and which desktop is on screen. Click a tile to go there. Drag a project onto another tile to swap the two, or pick a desktop on its project card. Only those projects' windows move. Auto-tidy can lay them out after the move.
 
-To choose which project is Desktop N, use the desktop select on the project's card (**Desktop 2 · ⌥2**). If another project already has that desktop, the two swap, and the select says so before you pick (**aral — swaps**). Pick **No desktop (shared)** to move a project to the shared desktop. After a change, Switchyard carries both projects' windows to their new desktops, as Sort would, and tidies if Auto-tidy is on. No other window moves. The menu bar's <kbd>⌥</kbd> keys follow within a few seconds.
+The last desktop is shared. A project on Desktop 1 through 9 has the matching <kbd>⌥</kbd> shortcut. Desktops 10 through 15 can also hold projects when available. Use <kbd>⌥</kbd><kbd>Space</kbd> or the dashboard to switch to them. Choose **No desktop (shared)** to release a dedicated desktop.
 
-The **Desktops** strip in the dashboard shows one tile per desktop, in <kbd>Ctrl</kbd>+number order: which project owns it (Shared or Free otherwise), how many windows it has, and which one is on screen now. Click a tile to go there. Drag a tile's project onto another tile to swap the two projects, or onto a free desktop to move the project there. Dragging needs a mouse; from the keyboard or on a phone, use the desktop select on the project's card.
+Switchyard remembers desktop assignments, per-project layouts and the default layout for each display setup. It recognizes the order of built-in and external displays and the number of desktops on each. Two setups with the same arrangement share settings. Reconnecting a display restores those choices. Review Sort to move the windows.
 
-- **Click a tile** (or Tab to its **Desktop N** and press Enter) to switch to that desktop.
-- **+ Add desktop** (or **+ Add to Laptop** / **+ Add to Monitor** with two screens), the last tile, adds one at the end of that screen's row.
-- **Select** appears when at least one desktop can be closed. Tick one or more tiles (a click on a tile ticks it) and click **Close N desktops** below them. It asks once, saying how many will close and how many are skipped, then closes them through Mission Control one at a time from the highest number down, waiting for each. macOS moves their windows to another desktop on that screen. **Done** leaves Select mode and clears the ticks; adding and dragging are off while it is on.
-
-To move a window to a project, drag its row (from Unsorted or from a card) onto that project's card, or onto its tile in the Desktops strip. It is assigned and carried there at once, and **Undo** shows at the bottom for 10 seconds. Drop it on **Unsorted** to take it out of its project. While you drag, the places that take the window light up and the rest dim: the window's own card says "Already in …", and free desktops and the shared desktop can't take it. Grab the row anywhere, or by the ⠿ grip at its left edge (the most reliable spot in Firefox). Drag works with a mouse only. **Assign to…** and **Move** do the same from the keyboard or on a phone.
-
-**New context** in the Contexts header makes a project from scratch. Name it, keep the next free desktop or pick another, then tick the windows that belong to it: Unsorted windows grouped by app, and windows from other projects (marked with where they are now). Search narrows the list. Create assigns the ticked windows and carries them to the new desktop; the rest stay where they are.
-
-Close is off for a desktop a project owns, for the shared desktop while it holds windows, and for the only desktop on a screen. An empty shared desktop can close, so a desktop you just added can be removed again; the one before it becomes the shared desktop. It is also off when closing would renumber a later project's desktop, since that would put the project on the wrong one. In Select mode, hover a faded tile to see why and which project to move: give that project another desktop (or No desktop) first. A batch close skips these desktops by the same rule, and never closes the last desktop on a screen. Add is off for the same reason on a screen whose new desktop would land before a project's desktop.
+**+ Add desktop** adds a desktop at the end of a screen's row. **Close desktops…** lets you select several, then confirm once. Switchyard closes them from the highest number down. It protects project desktops, the only desktop on each screen and a shared desktop with windows. Changes that would renumber a project desktop are blocked.
 
 macOS has no public way to add or remove a desktop, so Switchyard opens Mission Control and uses its buttons through Accessibility. Mission Control flashes on screen for a moment. Before closing, the app checks that the desktop is still the one you picked and stops if anything changed.
 
@@ -96,8 +108,8 @@ macOS has no public way to add or remove a desktop, so Switchyard opens Mission 
 Tidy lays out windows on its own, but you can teach it your own arrangement.
 
 1. Arrange the windows on a desktop by hand. Say Ghostty on the laptop screen and Chrome on the monitor.
-2. Save it: **Save layout…** in the menu bar panel, or **Save layout** under Layouts in the dashboard. Give it a name.
-3. Pick where it applies. **Default layout** in the dashboard is used for every project. A project card's **Layout** select overrides it for that project: pick a preset, or Auto for the automatic layout.
+2. Choose **Save layout…** in the menu bar or **Save layout** under Layouts in the dashboard. Give it a name.
+3. Pick where it applies. **Default layout** in the dashboard is used for every project. A project card's **Layout** select overrides it for that project. Pick a preset, or Auto for the automatic layout.
 
 From then on Tidy (<kbd>⌥</kbd><kbd>T</kbd>, the panel, the dashboard, and the tidy after Sort) puts each app's windows back in their saved spots. Apps the preset doesn't know get the automatic layout. Undo tidy still works.
 

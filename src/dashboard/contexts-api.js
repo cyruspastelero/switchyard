@@ -31,16 +31,15 @@
   var api = {
     list: function () { return request('GET', '/api/contexts').then(normalize); },
     switchTo: function (id) { return request('POST', '/api/contexts/' + seg(id) + '/switch', {}); },
+    remove: function (id, saved) { return request('DELETE', '/api/contexts/' + seg(id), { discardParked: saved }); },
     park: function (id) { return request('POST', '/api/contexts/' + seg(id) + '/park', {}); },
     restore: function (id) { return request('POST', '/api/contexts/' + seg(id) + '/restore', {}); },
-    sort: function () { return request('POST', '/api/contexts/sort', {}); },
+    sort: function (revision) { return request('POST', '/api/contexts/sort', revision ? { revision: revision } : {}); },
     gather: function (id) { return request('POST', '/api/contexts/' + seg(id) + '/gather', {}); },
-    assign: function (windowKey, contextId) {
-      return request('POST', '/api/contexts/assign', { windowKey: windowKey, contextId: contextId });
+    move: function (windowKeys, contextId) {
+      return request('POST', '/api/contexts/move', { windowKeys: windowKeys, contextId: contextId });
     },
-    unassign: function (windowKey) {
-      return request('POST', '/api/contexts/unassign', { windowKey: windowKey });
-    },
+    undoMove: function (undoId) { return request('POST', '/api/contexts/move/undo', { undoId: undoId }); },
     focusWindow: function (windowKey) {
       return request('POST', '/api/contexts/windows/focus', { windowKey: windowKey });
     },
@@ -72,6 +71,7 @@
       return {
         id: String(c.id),
         name: str(c.name, 'Untitled'),
+        folder: str(c.folder),
         key: c.key == null ? null : c.key,
         color: str(c.color),
         status: str(c.status, 'idle'),
@@ -115,6 +115,11 @@
       desktopMode: raw.desktopMode === 'desktops' ? 'desktops' : 'offscreen',
       activeDesktop: raw.desktops && typeof raw.desktops.active === 'number' ? raw.desktops.active : null,
       desktopNote: str(raw.desktopNote),
+      sortPlan: {
+        moves: arr(raw.sortPlan && raw.sortPlan.moves),
+        splitting: Number(raw.sortPlan && raw.sortPlan.splitting) || 0,
+        revision: str(raw.sortPlan && raw.sortPlan.revision),
+      },
       toSort: typeof raw.toSort === 'number' ? raw.toSort : 0,
       unsortedToMove: typeof raw.unsortedToMove === 'number' ? raw.unsortedToMove : 0,
       desktopCount: raw.desktops && typeof raw.desktops.count === 'number' ? raw.desktops.count : null,

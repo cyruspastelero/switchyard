@@ -49,6 +49,11 @@ enum BrowserURL {
         guard let u = URL(string: s), let scheme = u.scheme?.lowercased(), allowedSchemes.contains(scheme) else { return nil }
         return s
     }
+
+    /// A tab can navigate or a new tab can open between the snapshot and the close command.
+    static func canClose(expected: [String], current: [String]?) -> Bool {
+        !expected.isEmpty && expected == current && expected.allSatisfy { sanitize($0) != nil }
+    }
 }
 
 struct BrowserLayer {
@@ -92,13 +97,13 @@ struct BrowserLayer {
         try await ChromeBridge.openTab(pid: pid, windowId: windowId, url: safe)
     }
 
-    func closeTab(_ kind: BrowserKind, pid: pid_t, windowId: String, tabId: String) async throws {
+    func closeTab(_ kind: BrowserKind, pid: pid_t, windowId: String, tabId: String, expectedURL: String) async throws {
         try requireWritable(kind)
-        try await ChromeBridge.closeTab(pid: pid, windowId: windowId, tabId: tabId)
+        try await ChromeBridge.closeTab(pid: pid, windowId: windowId, tabId: tabId, expectedURL: expectedURL)
     }
 
-    func closeWindow(_ kind: BrowserKind, pid: pid_t, windowId: String) async throws {
+    func closeWindow(_ kind: BrowserKind, pid: pid_t, windowId: String, expectedURLs: [String]) async throws {
         try requireWritable(kind)
-        try await ChromeBridge.closeWindow(pid: pid, windowId: windowId)
+        try await ChromeBridge.closeWindow(pid: pid, windowId: windowId, expectedURLs: expectedURLs)
     }
 }

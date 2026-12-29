@@ -44,6 +44,22 @@ describe('stale automatic assignments of browser windows', () => {
     expect(types(svc, seq)).toEqual([]);
   });
 
+  it('a_hidden_browser_window_returns_to_view_when_its_last_matching_tab_closes', async () => {
+    const svc = newService();
+    const active = svc.createTopic('atlas');
+    const other = svc.createTopic('harbor');
+    await svc.applySnapshot({ windows: [chrome('c', 'Harbor', [{ url: 'https://example.org/', title: 'Harbor' }])] });
+    svc.switchTo(active.id);
+    expect((await windowsOf(svc, other.id))[0].hidden).toBe(true);
+
+    const seq = svc.commands.lastSeq;
+    await svc.applySnapshot({ windows: [chrome('c', 'Inbox', [{ url: 'https://example.org/', title: 'Inbox' }])] });
+    expect((await svc.view()).unsorted.map((w) => w.key)).toEqual(['c']);
+    expect(svc.commands.since(seq)).toMatchObject([
+      { type: 'show', contextId: active.id, focus: false, hideKeys: [], windowKeys: [] },
+    ]);
+  });
+
   it('a_stale_browser_window_follows_its_current_tabs_to_another_context', async () => {
     const svc = newService();
     const old = svc.createTopic('switchyard');
@@ -169,4 +185,68 @@ describe('remembered windows', () => {
     expect(JSON.stringify(db.prepare('SELECT * FROM window_last_seen').all())).toMatch(/shea-coach/);
     expect(JSON.stringify(db.prepare('SELECT * FROM window_last_seen').all())).not.toMatch(/secret\.example/);
   });
+});
+
+it('a_tab_change_does_not_move_a_browser_while_the_original_project_tab_is_still_open', async () => {
+  const svc = newService();
+  const a = svc.createTopic('switchyard');
+  svc.createTopic('notebook');
+  const tabs = [{ url: 'https://example.com/', title: 'Switchyard' }, { url: 'https://example.org/', title: 'Notebook' }];
+  await svc.applySnapshot({ windows: [chrome('tabbed', 'Switchyard', tabs)] });
+  await svc.applySnapshot({ windows: [chrome('tabbed', 'Notebook', tabs)] });
+  expect((await windowsOf(svc, a.id)).map((w) => w.key)).toEqual(['tabbed']);
+});
+
+it('sort_preview_skips_system_windows_and_windows_explicitly_left_unsorted', async () => {
+  const svc = newService();
+  const a = svc.createTopic('switchyard');
+  const windows = [
+    { ...term('finder', 1), bundleId: 'com.apple.finder', app: 'Finder' },
+    { ...term('settings', 1), bundleId: 'com.apple.systempreferences', app: 'System Settings' },
+    term('personal', 1), term('unknown', 1), term('switchyard', 3),
+  ];
+  await svc.applySnapshot(snap(windows));
+  svc.unassign('personal');
+  const before = svc.commands.lastSeq;
+  const view = await svc.view();
+  expect(view.unsortedToMove).toBe(1);
+  expect(view.sortPlan?.moves).toMatchObject([
+    { windowKey: 'switchyard', desktop: 1, contextId: a.id },
+    { windowKey: 'unknown', desktop: 6, contextId: null },
+  ]);
+  expect(svc.commands.lastSeq).toBe(before);
+  await svc.sort();
+  const moves = svc.commands.since(before).find((c) => c.type === 'moveWindows')?.moves;
+  expect(moves).toEqual([{ windowKey: 'switchyard', desktop: 1 }, { windowKey: 'unknown', desktop: 6 }]);
+});
+
+it('a_new_window_is_never_silently_assigned_to_a_parked_project', async () => {
+  const svc = newService();
+  const a = svc.createTopic('switchyard');
+  await svc.applySnapshot(snap([]));
+  svc.park(a.id);
+  await svc.applySnapshot(snap([term('switchyard', 1)]));
+  expect((await svc.view()).unsorted.map((w) => w.key)).toEqual(['switchyard']);
+});
+
+it('refuses_a_stale_sort_preview_instead_of_adding_new_moves_at_confirmation', async () => {
+  const svc = newService();
+  svc.createTopic('switchyard');
+  await svc.applySnapshot(snap([term('switchyard', 3)]));
+  const plan = (await svc.view()).sortPlan!;
+  await svc.applySnapshot(snap([term('switchyard', 3), term('unknown', 1)]));
+  const before = svc.commands.lastSeq;
+  await expect(svc.sort(plan.revision)).rejects.toThrow(/changed/i);
+  expect(svc.commands.lastSeq).toBe(before);
+  const latest = (await svc.view()).sortPlan!;
+  expect((await svc.sort(latest.revision)).toMove).toBe(2);
+});
+
+it('a_repeat_sort_does_not_queue_moves_that_are_already_underway', async () => {
+  const svc = newService();
+  svc.createTopic('switchyard');
+  await svc.applySnapshot(snap([term('switchyard', 3), term('unknown', 1)]));
+  expect((await svc.sort()).toMove).toBe(2);
+  expect((await svc.view()).sortPlan?.moves).toHaveLength(0);
+  expect((await svc.sort()).toMove).toBe(0);
 });

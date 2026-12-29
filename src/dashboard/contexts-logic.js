@@ -11,9 +11,9 @@
     return [
       {
         id: 'agents',
-        title: 'Start an agent',
-        text: 'Start Claude Code in a project folder and it appears here as a context. '
-          + 'If nothing shows up, run "switchyard install" once to add the hooks.',
+        title: 'Create a context',
+        text: 'Choose New context and pick the windows you want to keep together. '
+          + 'Start Claude Code in a project folder to add it automatically if you use the hooks.',
         done: hasContexts,
       },
       {
@@ -98,9 +98,31 @@
 
   var UNSORTED_ID = '__unsorted__';
 
+  function search(data, query, unsortedOnly) {
+    var q = query.trim().toLowerCase();
+    function matches(w) { return [w.title, w.app, w.name].join(' ').toLowerCase().includes(q); }
+    var contexts = [];
+    if (!unsortedOnly) data.contexts.forEach(function (c) {
+      if (c.name.toLowerCase().includes(q)) { contexts.push(c); return; }
+      var windows = c.windows.filter(matches);
+      if (windows.length) contexts.push(Object.assign({}, c, { windows: windows }));
+    });
+    return { contexts: contexts, unsorted: data.unsorted.filter(matches) };
+  }
+
+  // Look up the selection in the entire live view, including rows hidden by the current filter.
+  function selectedKeys(data, keys, target) {
+    var movable = new Set();
+    data.contexts.forEach(function (c) {
+      if (c.id !== target) c.windows.forEach(function (w) { movable.add(w.key); });
+    });
+    if (target !== null) data.unsorted.forEach(function (w) { movable.add(w.key); });
+    return keys.filter(function (key) { return movable.has(key); });
+  }
+
   // Picker items for moving a window out of `currentId`: every other context, then Unsorted.
   function moveItems(contexts, currentId) {
-    return byDesktop(contexts).filter(function (c) { return c.id !== currentId; }).map(function (c) {
+    return byDesktop(contexts).filter(function (c) { return c.id !== currentId && c.status !== 'parked'; }).map(function (c) {
       return { id: c.id, name: c.name, color: c.color, meta: desktopLabel(c).replace(' \u00B7 shared', '') };
     }).concat([{ id: UNSORTED_ID, name: 'Unsorted', color: '', meta: 'Switchyard leaves it alone' }]);
   }
@@ -165,9 +187,12 @@
   }
 
   // The row shows the tab count apart from the title, so truncating a long title never hides it.
-  function windowParts(w) {
+  function windowParts(w, project) {
     var title = shortTitle(w.title);
-    var text = w.name && w.name !== title ? w.name + ' \u00B7 ' + title : (w.name || title);
+    var name = w.name === project && w.title ? '' : w.name;
+    var prefix = name && title.slice(0, name.length).toLowerCase() === name.toLowerCase()
+      && (/^$|^\s*[-–—·|:]\s+/.test(title.slice(name.length)));
+    var text = name && w.title && !prefix ? name + ' \u00B7 ' + title : (name && !w.title ? name : title);
     return { text: text, tabs: w.tabCount != null ? plural(w.tabCount, 'tab') : '' };
   }
 
@@ -222,9 +247,8 @@
       if (a.costToday != null) { cost += a.costToday; hasCost = true; }
     });
     var states = ['waiting', 'working', 'idle'].filter(function (k) { return counts[k]; });
-    var state = agents.length === 1 ? agents[0].status
-      : states.map(function (k) { return counts[k] + ' ' + k; }).join(', ');
-    return [plural(agents.length, 'agent'), state].concat(hasCost ? ['$' + cost.toFixed(2)] : []).join(' \u00B7 ');
+    var state = states.map(function (k) { return counts[k] + ' ' + k; }).join(', ');
+    return [plural(agents.length, 'agent')].concat(agents.length === 1 ? [] : [state]).concat(hasCost ? ['$' + cost.toFixed(2)] : []).join(' \u00B7 ');
   }
 
   // Desktop 1…N like macOS Mission Control; contexts without a desktop fall back to their key, then go last.
@@ -269,14 +293,17 @@
     return plural(p.slots.length, 'window') + (screens > 1 ? ' \u00B7 ' + plural(screens, 'screen') : '');
   }
 
-  // Desktop select on a card. A key is the context's ⌥N and its Desktop N; the last desktop is shared, so own
-  // desktops are 1 to count - 1 (at most 9). Taking a held key swaps it with that context.
+  // The last desktop is shared. Dedicated desktops after 9 have no shortcut.
+  function position(c) { return c.key != null ? c.key : (c.desktopShared ? null : c.desktop); }
+  function desktopPatch(n) { return n > 9 ? { desktop: n } : { key: n }; }
+  function shortcut(n) { return n <= 9 ? ' · ⌥' + n : ''; }
+
   function keyOptions(contexts, current, desktopCount) {
     var options = [];
-    var top = Math.min(9, desktopCount - 1);
+    var top = desktopCount - 1;
     for (var n = 1; n <= top; n++) {
-      var holder = contexts.filter(function (c) { return c.key === n && c.id !== current.id; })[0];
-      options.push({ value: String(n), label: 'Desktop ' + n + ' \u00B7 \u2325' + n + (holder ? ' (' + holder.name + ' \u2014 swaps)' : '') });
+      var holder = contexts.filter(function (c) { return position(c) === n && c.id !== current.id; })[0];
+      options.push({ value: String(n), label: 'Desktop ' + n + shortcut(n) + (holder ? ' (' + holder.name + ' \u2014 swaps)' : '') });
     }
     if (current.key != null && current.key > top) options.push({ value: String(current.key), label: '\u2325' + current.key + ' \u00B7 shared desktop' });
     options.push({ value: '', label: 'No desktop (shared)' });
@@ -286,13 +313,12 @@
   function keyDoneText(name, key, desktopCount) {
     if (key == null) return name + ' now uses the shared desktop';
     if (desktopCount != null && key >= desktopCount) return name + ' is now \u2325' + key + ' on the shared desktop';
-    return name + ' is now Desktop ' + key + ' \u00B7 \u2325' + key;
+    return name + ' is now Desktop ' + key + shortcut(key);
   }
 
   // A project chip dragged onto another desktop tile: { ok, note }. Owned tiles swap, free ones take the project.
   function swapTarget(dragged, row) {
     if (row.shared) return { ok: false, note: 'The shared desktop holds no project' };
-    if (row.number > 9) return { ok: false, note: 'Only Desktops 1\u20139 have a \u2325 key' };
     if (dragged.key === row.number) return { ok: false, note: 'Already on Desktop ' + row.number };
     var owner = (row.owners || [])[0];
     return { ok: true, note: owner ? 'Swap with ' + owner.name : 'Move ' + dragged.name + ' here' };
@@ -318,6 +344,14 @@
 
   function statusWord(c) { return STATUS_WORD[c.status] || 'Idle'; }
 
+
+  function removePrompt(c) {
+    var lines = ['Remove “' + c.name + '”?', 'Its windows stay open and return to Unsorted.'];
+    if (c.key) lines.push('Shortcut ⌥' + c.key + ' becomes available.');
+    if (c.parkedWindowCount) lines.push('This permanently deletes saved tabs for ' + plural(c.parkedWindowCount, 'Chrome window') + '. Restore them first to keep them.');
+    if (c.folder) lines.push('A new session in this folder will create a new context.');
+    return lines.join('\n\n');
+  }
 
   // Batch close: the picked desktops from the highest number down (so lower numbers never shift), skipping any
   // the server blocks (rows carry its closeBlocked reason) and the last one left on a screen.
@@ -363,9 +397,9 @@
 
   // After action `actionKey` finishes: the inline editors still open. Only the action an editor submitted closes it,
   // so a Sort that ends while the owner types a name leaves the name alone.
-  function editorAfter(actionKey, editor) {
+  function editorAfter(actionKey, editor, failed) {
     var renaming = editor.renaming;
-    if (renaming !== null && (actionKey === 'renameContext:' + renaming.replace(/^ctx:/, '') && renaming.indexOf('ctx:') === 0
+    if (!failed && renaming !== null && (actionKey === 'renameContext:' + renaming.replace(/^ctx:/, '') && renaming.indexOf('ctx:') === 0
       || actionKey === 'name:' + renaming)) renaming = null;
     var newTopicFor = editor.newTopicFor !== null && actionKey === 'assign:' + editor.newTopicFor ? null : editor.newTopicFor;
     return { renaming: renaming, newTopicFor: newTopicFor };
@@ -381,7 +415,7 @@
     };
   }
 
-  var api = { editorAfter: editorAfter, replyGate: replyGate, closePlan: closePlan, closeBatchLabel: closeBatchLabel, closeBatchConfirm: closeBatchConfirm, closeBatchDoneText: closeBatchDoneText, pollUntil: pollUntil,keyOptions: keyOptions, keyDoneText: keyDoneText, swapTarget: swapTarget, desktopOwnerText: desktopOwnerText, desktopMeta: desktopMeta, statusWord: statusWord, unsortedCountText: unsortedCountText, countBadge: countBadge, sortLabel: sortLabel, strayHint: strayHint, moveResultText: moveResultText, tidyText: tidyText, noDataNote: noDataNote, windowLabel: windowLabel, windowParts: windowParts, windowTip: windowTip, windowPlace: windowPlace, placeTag: placeTag, visibleWindows: visibleWindows, cardMeta: cardMeta, agentSummary: agentSummary, shortTitle: shortTitle, byDesktop: byDesktop, suggestedContextId: suggestedContextId, desktopLabel: desktopLabel, toSortText: toSortText, setupSteps: setupSteps, needsSetup: needsSetup, failureText: failureText, busyLabel: busyLabel, doneText: doneText, canRename: canRename, moveItems: moveItems, layoutOptions: layoutOptions, defaultLayoutOptions: defaultLayoutOptions, layoutScreens: layoutScreens, layoutMeta: layoutMeta, UNSORTED_ID: UNSORTED_ID };
+  var api = { removePrompt: removePrompt, search: search, selectedKeys: selectedKeys, position: position, desktopPatch: desktopPatch, editorAfter: editorAfter, replyGate: replyGate, closePlan: closePlan, closeBatchLabel: closeBatchLabel, closeBatchConfirm: closeBatchConfirm, closeBatchDoneText: closeBatchDoneText, pollUntil: pollUntil,keyOptions: keyOptions, keyDoneText: keyDoneText, swapTarget: swapTarget, desktopOwnerText: desktopOwnerText, desktopMeta: desktopMeta, statusWord: statusWord, unsortedCountText: unsortedCountText, countBadge: countBadge, sortLabel: sortLabel, strayHint: strayHint, moveResultText: moveResultText, tidyText: tidyText, noDataNote: noDataNote, windowLabel: windowLabel, windowParts: windowParts, windowTip: windowTip, windowPlace: windowPlace, placeTag: placeTag, visibleWindows: visibleWindows, cardMeta: cardMeta, agentSummary: agentSummary, shortTitle: shortTitle, byDesktop: byDesktop, suggestedContextId: suggestedContextId, desktopLabel: desktopLabel, toSortText: toSortText, setupSteps: setupSteps, needsSetup: needsSetup, failureText: failureText, busyLabel: busyLabel, doneText: doneText, canRename: canRename, moveItems: moveItems, layoutOptions: layoutOptions, defaultLayoutOptions: defaultLayoutOptions, layoutScreens: layoutScreens, layoutMeta: layoutMeta, UNSORTED_ID: UNSORTED_ID };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.MCContextsLogic = api;
 })(typeof window !== 'undefined' ? window : this);

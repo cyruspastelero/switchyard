@@ -1,7 +1,7 @@
 // ── New context dialog (Contexts tab) ────────────────────────────────────────
 // "New context" in the Contexts header: name it, pick a desktop (the next free one by default), tick the windows
 // that belong to it. Create makes the context, moves it to the chosen desktop if that is not the default, then
-// assigns each picked window in turn (each assign carries the window to the context's desktop). Unpicked windows
+// moves the picked windows together in one request. Unpicked windows
 // stay where they are. A modal <dialog>: the browser traps focus and Esc closes it. The grouping, desktop choice
 // and words are pure and unit-tested (test/dashboard/new-context.test.ts); all text goes in through h().
 
@@ -20,7 +20,7 @@
   function windowGroups(unsorted, contexts, query) {
     var q = String(query || '').trim().toLowerCase();
     var out = [];
-    var byApp = {};
+    var byApp = Object.create(null);
     unsorted.forEach(function (w) {
       if (!matches(w, null, q)) return;
       var g = byApp[w.app];
@@ -49,7 +49,11 @@
   function desktopChoice(contexts, desktopCount) {
     if (desktopCount == null) return null;
     var key = nextFreeKey(contexts);
-    var ownDesktop = key != null && key <= Math.min(9, desktopCount - 1);
+    if (key == null) {
+      var taken = new Set(contexts.map(shared.position));
+      for (var n = 10; n < desktopCount; n++) if (!taken.has(n)) { key = n; break; }
+    }
+    var ownDesktop = key != null && key < desktopCount;
     var value = key == null ? '' : String(key);
     var options = shared.keyOptions(contexts, { id: '', key: key }, desktopCount).map(function (o) {
       return ownDesktop && o.value === value ? { value: o.value, label: o.label + ' (next free)' } : o;
@@ -90,16 +94,17 @@
         return row;
       });
       return made.then(function (row) {
-        if (desktop === null || desktop === (row.key == null ? '' : String(row.key))) return null;
-        return request('PATCH', '/api/contexts/' + encodeURIComponent(state.id), { key: desktop ? Number(desktop) : null })
+        var current = shared.position(row);
+        if (desktop === null || desktop === (current == null ? '' : String(current))) return null;
+        return request('PATCH', '/api/contexts/' + encodeURIComponent(state.id), shared.desktopPatch(desktop ? Number(desktop) : null))
           .then(function (updated) { state.row = updated || row; });
       }).then(function () {
         var keys = Object.keys(state.picked).filter(function (k) { return !state.done[k]; });
-        return keys.reduce(function (p, key) {
-          return p.then(function () {
-            return request('POST', '/api/contexts/assign', { windowKey: key, contextId: state.id }).then(function () { state.done[key] = true; });
-          });
-        }, Promise.resolve());
+        if (!keys.length) return null;
+        return root.MCContextsApi.api.move(keys, state.id).then(function (res) {
+          keys.forEach(function (key) { state.done[key] = true; });
+          return res;
+        });
       });
     }
 
@@ -122,8 +127,8 @@
       var d = deps.data();
       if (!d) return;
       opener = document.activeElement;
-      var state = { picked: {}, done: {}, ids: {}, id: null, row: null };
-      var choice = d.desktopMode === 'desktops' ? desktopChoice(d.contexts, d.desktopCount) : null;
+      var state = { picked: Object.create(null), done: Object.create(null), ids: {}, id: null, row: null };
+      var choice = d.windowControl && d.desktopMode === 'desktops' ? desktopChoice(d.contexts, d.desktopCount) : null;
       dialog = h('dialog', 'nc-dialog', null, { 'aria-labelledby': 'nc-title' });
       var form = h('form', 'nc-form', null, { method: 'dialog' });
       var name = h('input', 'ctx-input nc-input', null, { type: 'text', id: 'nc-name', maxlength: '60', required: '', autocomplete: 'off' });
@@ -144,6 +149,11 @@
       var submit = button('Create', 'primary', 'nc-create', function () {});
       submit.type = 'submit';
 
+      function saving(active) {
+        form.setAttribute('aria-busy', String(active));
+        Array.from(form.elements).forEach(function (control) { control.disabled = active; });
+      }
+
       function updateCount() {
         var n = Object.keys(state.picked).length;
         count.textContent = n ? n + (n === 1 ? ' window picked' : ' windows picked') : 'No windows picked';
@@ -156,7 +166,7 @@
         if (!groups.length) list.appendChild(h('p', 'ctx-muted nc-empty', search.value ? 'No windows match.' : 'No open windows.'));
         groups.forEach(function (g, i) {
           var head = h('div', 'nc-group-title', g.label, { id: 'nc-g-' + i });
-          var ul = h('ul', 'nc-group', null, { role: 'group', 'aria-labelledby': 'nc-g-' + i });
+          var ul = h('ul', 'nc-group', null, { 'aria-labelledby': 'nc-g-' + i });
           g.windows.forEach(function (item) { ul.appendChild(windowOption(item, state, updateCount)); });
           add(list, head, ul);
         });
@@ -166,33 +176,36 @@
         h('h2', 'nc-title', 'New context', { id: 'nc-title' }),
         add(h('div', 'nc-field'), h('label', 'nc-label', 'Name', { for: 'nc-name' }), name),
         desk ? add(h('div', 'nc-field'), h('label', 'nc-label', 'Desktop', { for: 'nc-desktop' }), desk) : null,
-        add(h('div', 'nc-field'), h('label', 'nc-label', 'Windows', { for: 'nc-search' }), search, list),
+        d.windowControl ? add(h('div', 'nc-field'), h('label', 'nc-label', 'Windows', { for: 'nc-search' }), search, list)
+          : h('p', 'ctx-muted', 'Open the Mac app to add windows to this context.'),
         error,
         add(h('div', 'nc-foot'), count, button('Cancel', '', 'nc-cancel', close), submit));
       dialog.appendChild(form);
 
       search.addEventListener('input', drawList);
       search.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
-      dialog.addEventListener('cancel', function (e) { e.preventDefault(); close(); });
+      dialog.addEventListener('cancel', function (e) { e.preventDefault(); if (!submit.disabled) close(); });
       var self = dialog;
       dialog.addEventListener('close', function () { if (dialog === self) close(); });
       form.addEventListener('submit', function (e) {
         e.preventDefault();
+        if (submit.disabled) return;
         var text = name.value.trim();
         if (!text) { name.focus(); return; }
-        submit.disabled = true;
+        saving(true);
         submit.textContent = 'Creating…';
         error.hidden = true;
-        create(state, text, desk ? desk.value : null).then(function () {
+        create(state, text, desk ? desk.value : null).then(function (result) {
           var assigned = Object.keys(state.done).length;
           close();
-          deps.act('newContext', function () { return Promise.resolve({ notice: createdText(text, assigned) }); });
+          deps.act('newContext', function () { return Promise.resolve({ notice: createdText(text, assigned), followUp: deps.undoMove(result) }); });
         }, function (err) {
-          submit.disabled = false;
+          saving(false);
           submit.textContent = 'Try again';
           if (state.id) name.readOnly = true;
           error.textContent = (state.id ? createdText(text, Object.keys(state.done).length) + '. ' : '') + (err.message || 'That did not work.');
           error.hidden = false;
+          submit.focus();
         });
       });
 
