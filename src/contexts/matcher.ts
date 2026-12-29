@@ -97,7 +97,7 @@ export function matchUrl(url: string, contexts: readonly MatchableContext[]): st
     for (const raw of ctx.patterns) {
       const pattern = normalizePattern(raw);
       if (!pattern || !patternMatches(pattern, target)) continue;
-      const specificity = pattern.segments.length;
+      const specificity = pattern.segments.length * 2 + (pattern.segments.includes('*') ? 0 : 1);
       if (specificity > bestLength) {
         bestLength = specificity;
         winners = new Set([ctx.id]);
@@ -106,7 +106,9 @@ export function matchUrl(url: string, contexts: readonly MatchableContext[]): st
       }
     }
   }
-  return winners.size === 1 ? [...winners][0] : null;
+  if (winners.size < 2) return winners.values().next().value ?? null;
+  const specific = dropAncestors(contexts.filter((c) => winners.has(c.id)));
+  return specific.length === 1 ? specific[0].id : null;
 }
 
 // --- Shared helpers -----------------------------------------------------------
@@ -358,12 +360,12 @@ export function matchWindow(
 
 const GENERIC_HOSTS = new Set([
   'google.com', 'youtube.com', 'bing.com', 'duckduckgo.com', 'facebook.com', 'x.com', 'twitter.com',
-  'reddit.com', 'linkedin.com', 'amazon.com', 'wikipedia.org',
+  'reddit.com', 'linkedin.com', 'amazon.com', 'wikipedia.org', 'chatgpt.com', 'claude.ai', 'slack.com',
 ]);
 
 /** Hosts shared by many projects: how many path segments it takes to name one of them. */
 const SHARED_HOST_DEPTH: Readonly<Record<string, number>> = {
-  'github.com': 2, 'gitlab.com': 2, 'bitbucket.org': 2, 'vercel.com': 2, 'docs.google.com': 3, 'supabase.com': 3,
+  'github.com': 2, 'gitlab.com': 2, 'bitbucket.org': 2, 'vercel.com': 2, 'docs.google.com': 3, 'supabase.com': 3, 'figma.com': 2,
 };
 /** First path segments on those hosts that are the site's own pages, not an owner or team. */
 const SITE_PAGES = new Set([
@@ -386,7 +388,7 @@ function specificEnough(host: string, segments: readonly string[]): boolean {
 /** False for a rule that would sweep up every project on a shared host, like "github.com/owner". */
 export function ruleIsSpecific(pattern: string): boolean {
   const n = normalizePattern(pattern);
-  return n !== null && specificEnough(n.host, n.segments);
+  return n !== null && !isGenericHost(n.host) && specificEnough(n.host, n.segments);
 }
 
 /**

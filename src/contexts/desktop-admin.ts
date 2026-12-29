@@ -2,6 +2,7 @@
 // Pure. Closing or adding a desktop renumbers every desktop after it, and a context's desktop is its key,
 // so any change that would renumber a project's desktop is refused with a reason that says how to free it.
 
+import { positionOf } from './arrangements.ts';
 import type { CommandBody } from './commands.ts';
 import { desktopFor } from './desktops.ts';
 import { ContextsError, type DesktopEntry, type Snapshot } from './types.ts';
@@ -16,6 +17,7 @@ export interface DesktopOwner { readonly id: string; readonly name: string }
 
 export interface DesktopRow {
   readonly number: number;
+  readonly space: number;
   readonly screen: number;
   readonly screenLabel: string;
   readonly showing: boolean;
@@ -38,14 +40,14 @@ export interface DesktopsListView {
 export type DesktopAction =
   | { readonly type: 'show'; readonly number: number }
   | { readonly type: 'add'; readonly screen: number }
-  | { readonly type: 'close'; readonly number: number };
+  | { readonly type: 'close'; readonly number: number; readonly spaceCheck?: number };
 
 const MAX_DESKTOPS = 16;
 
 /** Contexts that have `number` as their own desktop (never the shared one). */
 function ownersOf(number: number, contexts: readonly KeyedContext[], count: number): readonly KeyedContext[] {
   if (number >= count) return [];
-  return contexts.filter((c) => desktopFor(c.key, count) === number);
+  return contexts.filter((c) => desktopFor(positionOf(c), count) === number);
 }
 
 /** The first project desktop after `number`, which closing or adding there would renumber. */
@@ -104,6 +106,7 @@ export function desktopsListView(
   const labels = screenLabels(list);
   const desktops = list.map((d) => ({
     number: d.number,
+    space: d.space,
     screen: d.screen,
     screenLabel: labels.get(d.screen) ?? `Screen ${d.screen}`,
     showing: d.showing,
@@ -134,6 +137,9 @@ export function planDesktopAction(
   const entry = list.find((d) => d.number === action.number);
   if (!entry) throw new ContextsError(404, `There is no Desktop ${action.number}.`);
   if (action.type === 'show') return { type: 'showDesktop', desktop: action.number };
+  if (action.spaceCheck !== undefined && entry.space !== action.spaceCheck) {
+    throw new ContextsError(409, 'The desktops changed. Select the desktops to close again.');
+  }
   const windowsOn = (snapshot?.windows ?? []).filter((w) => w.desktop === action.number).length;
   const blocked = closeBlock(action.number, list, contexts, count, windowsOn);
   if (blocked) throw new ContextsError(409, blocked);

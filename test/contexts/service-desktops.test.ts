@@ -38,6 +38,9 @@ async function setup(svc: Service, layout: Record<number, string[]>, snapshot: S
     ids[Number(key)] = row.id;
     for (const w of windows) svc.assign(w, row.id);
   }
+  // The next action happens after the app has completed the initial moves and reported actual positions.
+  for (const cmd of svc.commands.since(0)) if (cmd.type === 'moveWindows') svc.ack(cmd.seq, true, null);
+  await svc.applySnapshot(snapshot);
   return ids;
 }
 

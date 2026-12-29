@@ -9,6 +9,7 @@ export interface ContextRow {
   readonly name: string;
   readonly folder: string | null;
   readonly key: number | null;
+  readonly extended_desktop?: number | null;
   readonly color: string;
   readonly parked: boolean;
   readonly created_at: string;
@@ -49,7 +50,7 @@ export interface LatestEvent {
   readonly timestamp: string;
 }
 
-export type ContextPatch = Partial<Pick<ContextRow, 'name' | 'color' | 'key' | 'parked' | 'last_active_at'>>;
+export type ContextPatch = Partial<Pick<ContextRow, 'name' | 'color' | 'key' | 'extended_desktop' | 'parked' | 'last_active_at'>>;
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS contexts (
@@ -63,6 +64,12 @@ const SCHEMA = `
     last_active_at TEXT
   );
   CREATE UNIQUE INDEX IF NOT EXISTS idx_contexts_key ON contexts(key) WHERE key IS NOT NULL;
+
+  -- Only a new session may recreate a folder the owner removed.
+  CREATE TABLE IF NOT EXISTS removed_folders (
+    folder TEXT PRIMARY KEY,
+    removed_at INTEGER NOT NULL
+  );
 
   CREATE TABLE IF NOT EXISTS context_rules (
     pattern    TEXT NOT NULL,
@@ -121,6 +128,11 @@ const toContext = (r: Raw): ContextRow => ({ ...r, parked: r.parked === 1 });
 
 /** Databases created before windows carried a matched-by reason gain the column here. */
 function migrate(db: Db): void {
+  const contexts = db.prepare('PRAGMA table_info(contexts)').all() as { name: string }[];
+  if (!contexts.some((c) => c.name === 'extended_desktop')) {
+    db.exec('ALTER TABLE contexts ADD COLUMN extended_desktop INTEGER CHECK (extended_desktop BETWEEN 10 AND 15)');
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_contexts_extended ON contexts(extended_desktop) WHERE extended_desktop IS NOT NULL');
   const columns = db.prepare('PRAGMA table_info(window_assignments)').all() as { name: string }[];
   if (!columns.some((c) => c.name === 'reason')) db.exec('ALTER TABLE window_assignments ADD COLUMN reason TEXT');
 }
@@ -132,6 +144,13 @@ export interface Assignment {
   readonly reason: string | null;
 }
 
+export interface Placement {
+  readonly key: string;
+  readonly assignment: Assignment | undefined;
+  readonly unsorted: boolean;
+  readonly name?: NameRow | null;
+}
+
 export function createContextStore(db: Db) {
   db.exec(SCHEMA);
   migrate(db);
@@ -140,10 +159,11 @@ export function createContextStore(db: Db) {
     contexts: db.prepare('SELECT * FROM contexts ORDER BY created_at, rowid'),
     context: db.prepare('SELECT * FROM contexts WHERE id = ?'),
     byFolder: db.prepare('SELECT * FROM contexts WHERE folder = ?'),
+    removedFolder: db.prepare('SELECT removed_at FROM removed_folders WHERE folder = ?'),
     usedKeys: db.prepare('SELECT key FROM contexts WHERE key IS NOT NULL'),
     insert: db.prepare(
-      `INSERT INTO contexts (id, name, folder, key, color, parked, created_at, last_active_at)
-       VALUES (@id, @name, @folder, @key, @color, @parked, @created_at, @last_active_at)`,
+      `INSERT INTO contexts (id, name, folder, key, extended_desktop, color, parked, created_at, last_active_at)
+       VALUES (@id, @name, @folder, @key, @extended_desktop, @color, @parked, @created_at, @last_active_at)`,
     ),
     rules: db.prepare('SELECT * FROM context_rules'),
     dropRule: db.prepare("DELETE FROM context_rules WHERE pattern = ? AND source = 'learned'"),
@@ -164,6 +184,7 @@ export function createContextStore(db: Db) {
     seen: db.prepare('SELECT * FROM window_last_seen'),
     saveSeen: db.prepare('INSERT OR REPLACE INTO window_last_seen (window_key, app, bundle_id, pid, title, desktop) VALUES (?, ?, ?, ?, ?, ?)'),
     dropSeen: db.prepare('DELETE FROM window_last_seen WHERE window_key = ?'),
+    dropName: db.prepare('DELETE FROM window_names WHERE window_key = ?'),
     names: db.prepare('SELECT * FROM window_names'),
     setName: db.prepare(
       `INSERT INTO window_names (window_key, name, set_by) VALUES (?, ?, ?)
@@ -201,6 +222,20 @@ export function createContextStore(db: Db) {
       return r ? toContext(r) : undefined;
     },
 
+    removedAt(folder: string): number | null {
+      const row = q.removedFolder.get(folder) as { removed_at: number } | undefined;
+      return row?.removed_at ?? null;
+    },
+
+    removeContext(row: ContextRow, now: number): void {
+      db.transaction(() => {
+        if (row.folder) db.prepare('INSERT OR REPLACE INTO removed_folders VALUES (?, ?)').run(row.folder, now);
+        db.prepare(`INSERT OR REPLACE INTO window_unsorted (window_key, unsorted_at)
+          SELECT window_key, ? FROM window_assignments WHERE context_id = ?`).run(new Date(now).toISOString(), row.id);
+        db.prepare('DELETE FROM contexts WHERE id = ?').run(row.id);
+      });
+    },
+
     /** Lowest free key 1-9, or null when all nine are taken. */
     nextFreeKey(): number | null {
       const used = new Set((q.usedKeys.all() as { key: number }[]).map((r) => r.key));
@@ -209,7 +244,7 @@ export function createContextStore(db: Db) {
     },
 
     insertContext(row: ContextRow): ContextRow {
-      q.insert.run({ ...row, parked: row.parked ? 1 : 0 });
+      q.insert.run({ extended_desktop: null, ...row, parked: row.parked ? 1 : 0 });
       return row;
     },
 
@@ -217,8 +252,8 @@ export function createContextStore(db: Db) {
       const current = this.getContext(id);
       if (!current) return undefined;
       const next: ContextRow = { ...current, ...patch };
-      db.prepare('UPDATE contexts SET name = ?, color = ?, key = ?, parked = ?, last_active_at = ? WHERE id = ?').run(
-        next.name, next.color, next.key, next.parked ? 1 : 0, next.last_active_at, id,
+      db.prepare('UPDATE contexts SET name = ?, color = ?, key = ?, extended_desktop = ?, parked = ?, last_active_at = ? WHERE id = ?').run(
+        next.name, next.color, next.key, next.extended_desktop ?? null, next.parked ? 1 : 0, next.last_active_at, id,
       );
       return next;
     },
@@ -238,6 +273,24 @@ export function createContextStore(db: Db) {
       // Hand assignments made before reasons were recorded still have an obvious one.
       const reason = (r: (typeof rows)[number]): string | null => r.reason ?? (r.source === 'owner' ? 'assigned by you' : null);
       return new Map(rows.map((r) => [r.window_key, { contextId: r.context_id, source: r.source, reason: reason(r) }]));
+    },
+
+    /** A move and its learned rules either all take effect or none do. */
+    place(entries: readonly Placement[], rules: ReadonlyMap<string, string | null>, at: string): void {
+      db.transaction(() => {
+        for (const { key, assignment, unsorted, name } of entries) {
+          if (assignment) q.setAssignment.run(key, assignment.contextId, assignment.source, at, assignment.reason);
+          else q.dropAssignment.run(key);
+          if (unsorted) q.markUnsorted.run(key, at);
+          else q.clearUnsorted.run(key);
+          if (name === null) q.dropName.run(key);
+          else if (name) q.setName.run(key, name.name, name.set_by);
+        }
+        for (const [pattern, id] of rules) {
+          q.dropRule.run(pattern);
+          if (id) q.addRule.run(pattern, id, 'learned');
+        }
+      });
     },
 
     /** Any assignment ends an earlier "leave it unsorted" choice. */
@@ -314,10 +367,10 @@ export function createContextStore(db: Db) {
      * Replaces the context's saved windows in one transaction, so rows left by a restore the app never acked
      * are not reopened twice. Callers close windows only after this returns.
      */
-    saveParked(contextId: string, windows: readonly ParkedInput[], at: string): void {
-      db.transaction(() => {
+    saveParked(contextId: string, windows: readonly ParkedInput[], at: string): readonly number[] {
+      return db.transaction(() => {
         q.clearParked.run(contextId);
-        for (const w of windows) q.addParked.run(contextId, w.browser, w.name, JSON.stringify(w.urls), at);
+        return windows.map((w) => q.addParked.run(contextId, w.browser, w.name, JSON.stringify(w.urls), at).lastInsertRowid);
       });
     },
 

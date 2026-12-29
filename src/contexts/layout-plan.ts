@@ -1,5 +1,6 @@
 // Which preset a tidy uses, and the preset fields of the view. Pure.
 
+import { positionOf } from './arrangements.ts';
 import { desktopFor, type TidyDesktop } from './desktops.ts';
 import { AUTO_LAYOUT, type LayoutPresets, type LayoutSlot } from './layouts.ts';
 import type { ContextsView } from './types.ts';
@@ -15,7 +16,7 @@ interface OwnerRow {
  * desktop several may be, so only the active one counts there, as with the Mac app's own Tidy.
  */
 export function desktopOwner(rows: readonly OwnerRow[], desktop: number, count: number, activeId: string | null): string | null {
-  const owners = rows.filter((r) => !r.parked && desktopFor(r.key, count) === desktop);
+  const owners = rows.filter((r) => !r.parked && desktopFor(positionOf(r), count) === desktop);
   if (desktop === count) return owners.some((r) => r.id === activeId) ? activeId : null;
   return owners.length === 1 ? owners[0].id : null;
 }

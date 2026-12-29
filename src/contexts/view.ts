@@ -1,7 +1,9 @@
 // Builds the GET /api/contexts response from plain data. No I/O.
 
+import { positionOf } from './arrangements.ts';
 import { createHash } from 'node:crypto';
 import type { DesktopsListView } from './desktop-admin.ts';
+import { canReopen } from './parking.ts';
 import { desktopFor } from './desktops.ts';
 import { matchUrl, type MatchableContext } from './matcher.ts';
 import type { ContextRow } from './store.ts';
@@ -73,12 +75,13 @@ export function suggestionId(windowKey: string, tabId: string | number, toContex
 /** Tabs sitting in a window of one context whose URL clearly belongs to another. */
 export function computeSuggestions(input: ViewInput): readonly SuggestionView[] {
   const out: SuggestionView[] = [];
+  const parked = new Set(input.contexts.filter((c) => c.parked).map((c) => c.id));
   for (const w of input.snapshot?.windows ?? []) {
     const owner = input.assignments.get(w.key)?.contextId;
-    if (!owner || !w.browser) continue;
+    if (!owner || parked.has(owner) || !w.browser || w.bundleId !== 'com.google.Chrome') continue;
     for (const tab of w.browser.tabs) {
       const target = matchUrl(tab.url, input.matchables);
-      if (!target || target === owner) continue;
+      if (!target || target === owner || parked.has(target) || !canReopen(tab.url)) continue;
       out.push({
         id: suggestionId(w.key, tab.id, target),
         url: tab.url,
@@ -98,7 +101,7 @@ function contextView(row: ContextRow, input: ViewInput): ContextView {
     .filter((w) => input.assignments.get(w.key)?.contextId === row.id)
     .map((w) => toWindowView(w, input.names, input.assignments.get(w.key)?.reason ?? null, input.hiddenKeys));
   const count = input.desktops?.count ?? null;
-  const desktop = desktopFor(row.key, count);
+  const desktop = desktopFor(positionOf(row), count);
   return {
     id: row.id,
     name: row.name,

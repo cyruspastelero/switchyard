@@ -87,6 +87,22 @@ describe('createSignalSource', () => {
     const titles = await createSignalSource({ claudeDir }).sessionTitles(['s1']);
     expect([...titles]).toEqual([['s1', 'Final title']]);
   });
+  it('session_titles_respect_the_same_claude_home_as_usage', async () => {
+    const previous = process.env.SWITCHYARD_CLAUDE_HOME;
+    const home = join(dir, 'custom-claude');
+    const project = join(home, 'projects', '-work-project');
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, 'isolated-session.jsonl'), '{"type":"ai-title","aiTitle":"Isolated project"}\n');
+    try {
+      process.env.SWITCHYARD_CLAUDE_HOME = home;
+      const titles = await createSignalSource().sessionTitles(['isolated-session']);
+      expect(titles.get('isolated-session')).toBe('Isolated project');
+    } finally {
+      if (previous === undefined) delete process.env.SWITCHYARD_CLAUDE_HOME;
+      else process.env.SWITCHYARD_CLAUDE_HOME = previous;
+    }
+  });
+
   it('session_titles_never_follow_a_session_id_out_of_the_project_folders', async () => {
     const claudeDir = join(dir, 'claude-escape');
     mkdirSync(join(claudeDir, '-work-proj'), { recursive: true });

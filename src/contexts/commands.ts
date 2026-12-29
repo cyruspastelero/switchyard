@@ -1,5 +1,6 @@
 // In-memory command queue for the macOS app (long-poll).
 
+import { LIMITS } from './dto.ts';
 import type { TabSplit } from './tabsplit.ts';
 import type { TidyDesktop } from './desktops.ts';
 
@@ -20,11 +21,11 @@ export type CommandBody =
   | { readonly type: 'splitTabs'; readonly splits: readonly TabSplit[] }
   | { readonly type: 'nameWindow'; readonly windowKey: string; readonly name: string }
   | { readonly type: 'openWindow'; readonly browser: string; readonly name: string | null; readonly urls: readonly string[]; readonly contextId: string }
-  | { readonly type: 'closeWindow'; readonly windowKey: string }
+  | { readonly type: 'closeWindow'; readonly windowKey: string; readonly urls: readonly string[] }
   // Brings one window to the front (its desktop, un-hidden, raised). Hides nothing else.
   | { readonly type: 'focusWindow'; readonly windowKey: string }
   | { readonly type: 'openTab'; readonly windowKey: string; readonly url: string }
-  | { readonly type: 'closeTab'; readonly windowKey: string; readonly tabId: string | number }
+  | { readonly type: 'closeTab'; readonly windowKey: string; readonly tabId: string | number; readonly url: string }
   | { readonly type: 'showAll' }
   // Lay out each desktop's windows. force=false (after Sort/Move) skips a desktop whose window set is the same as at its last Tidy.
   // A desktop with `slots` is laid out from that preset instead of the automatic layout.
@@ -40,7 +41,9 @@ export type CommandBody =
 
 export type Command = CommandBody & { readonly seq: number; readonly createdAt: string };
 
-const MAX_COMMANDS = 200;
+// A full Park and immediate Restore can queue a close and an open per window,
+// plus showAll and show, before the Mac polls or acknowledges the first close.
+const MAX_COMMANDS = 2 * LIMITS.windows + 2;
 
 interface Waiter {
   readonly since: number;

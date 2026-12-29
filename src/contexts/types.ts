@@ -143,6 +143,7 @@ export interface ContextsView {
   readonly desktopNote: string | null;
   /** Sorted windows sitting on the wrong desktop. */
   readonly toSort: number;
+  readonly sortPlan?: import('./sorting.ts').SortPlan;
   /** Unsorted windows Sort will carry off project desktops to the shared one. */
   readonly unsortedToMove: number;
   /** Lay out the desktops a Sort or Move changed. */

@@ -38,6 +38,8 @@ async function setup(svc: Service, layout: Record<number, string[]>, snapshot: S
     ids[Number(key)] = row.id;
     for (const w of windows) svc.assign(w, row.id);
   }
+  // The next action happens after the app has completed the initial moves and reported actual positions.
+  for (const cmd of svc.commands.since(0)) if (cmd.type === 'moveWindows') svc.ack(cmd.seq, true, null);
   await svc.applySnapshot(snapshot);
   return ids;
 }
@@ -122,7 +124,9 @@ describe('Move carries the window at once', () => {
 
   it('moving_to_unsorted_carries_to_the_last_desktop_unless_it_is_there', async () => {
     const svc = newService();
-    await setup(svc, { 2: ['a', 'f'] }, snap([win('a', 2), win('f', 6)]));
+    await setup(svc, { 2: ['a', 'f'] }, snap([win('a', 2), win('f', 2)]));
+    // Already on 6 without an outstanding carry back to 2.
+    await svc.applySnapshot(snap([win('a', 2), win('f', 6)]));
     const seq = svc.commands.lastSeq;
     expect(svc.unassign('a')).toEqual({ moving: true, desktop: 6 });
     expect(after(svc, seq, 'moveWindows').map((c) => c.moves)).toEqual([[{ windowKey: 'a', desktop: 6 }]]);
@@ -278,4 +282,57 @@ describe('Tidy', () => {
     newService().setSettings({ autoTidy: false });
     expect((await newService().view()).autoTidy).toBe(false);
   });
+});
+
+describe('moves between snapshots', () => {
+  it('undo_before_the_next_snapshot_sends_the_window_back', async () => {
+    const svc = newService();
+    const ids = await setup(svc, { 1: ['a'], 2: [] }, snap([win('a', 1)]));
+    svc.assign('a', ids[2]);
+    const move = last(svc, 'moveWindows')!;
+    svc.ack(move.seq, true, null);
+    expect(svc.assign('a', ids[1])).toEqual({ moving: true, desktop: 1 });
+    expect(last(svc, 'moveWindows')?.moves).toEqual([{ windowKey: 'a', desktop: 1 }]);
+    await svc.applySnapshot(snap([win('a', 1)]));
+    expect(svc.assign('a', ids[1]).moving).toBe(false);
+  });
+
+  it('rejects_moves_when_the_window_has_gone_or_the_mac_is_offline', async () => {
+    let now = Date.now();
+    const svc = new ContextsService({ db, listAgents: getAgents, signals, now: () => now });
+    const ids = await setup(svc, { 1: ['a'], 2: [] }, snap([win('a', 1)]));
+    const before = svc.commands.lastSeq;
+    expect(() => svc.assign('gone', ids[2])).toThrow(/not found/i);
+    now += 30_000;
+    expect(() => svc.assign('a', ids[2])).toThrow(/Mac app/);
+    expect(() => svc.unassign('a')).toThrow(/Mac app/);
+    expect(svc.store.getAssignments().get('a')?.contextId).toBe(ids[1]);
+    expect(after(svc, before)).toHaveLength(0);
+  });
+
+  it('a_parked_context_cannot_receive_a_window_or_move_its_remaining_windows_on_sort', async () => {
+    const svc = newService();
+    const ids = await setup(svc, { 1: ['a'], 2: ['b'] }, snap([win('a', 1), win('b', 1)]));
+    svc.park(ids[2]);
+    expect(() => svc.assign('a', ids[2])).toThrow(/parked/);
+    expect((await svc.view()).toSort).toBe(0);
+  });
+
+  it('an_automatic_tidy_does_not_hide_a_failed_move', async () => {
+    const svc = newService();
+    const ids = await setup(svc, { 1: ['a'], 2: [] }, snap([win('a', 1)]));
+    svc.assign('a', ids[2]);
+    svc.ack(last(svc, 'moveWindows')!.seq, false, 'Move cancelled', ['a']);
+    svc.ack(last(svc, 'tidy')!.seq, true, null);
+    expect((await svc.view()).lastFailure?.action).toBe('moveWindows');
+  });
+});
+
+it('undo_also_reverses_an_unacknowledged_move_even_if_a_stale_snapshot_arrives', async () => {
+  const svc = newService();
+  const ids = await setup(svc, { 1: ['a'], 2: [] }, snap([win('a', 1)]));
+  svc.assign('a', ids[2]);
+  await svc.applySnapshot(snap([win('a', 1)]));
+  expect(svc.assign('a', ids[1]).moving).toBe(true);
+  expect(last(svc, 'moveWindows')?.moves).toEqual([{ windowKey: 'a', desktop: 1 }]);
 });
