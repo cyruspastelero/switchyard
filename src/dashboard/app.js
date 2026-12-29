@@ -532,12 +532,8 @@ function scanForSecrets(evt) {
 renderConnectionStatus();
 updateHeaderStats();
 setActivePanel(0);
-// A page restored from cache after a server restart has no valid session; go to login right away.
-fetch('/api/contexts', { credentials: 'include' }).then(function (res) {
-  if (res.status === 401) window.location.href = '/login';
-}).catch(function () { /* server unreachable: the connection badge already says so */ });
+// The initial Contexts request checks authentication and redirects expired sessions to login.
 connectWebSocket();
-fetchUsage();
 requestNotificationPermission();
 
 // Set initial mobile state

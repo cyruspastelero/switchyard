@@ -278,6 +278,8 @@ if ($periodTabs) {
 }
 
 var tokenData = null;
+var tokenPeriod = null;
+var pendingTokens = new Map();
 var usageRequest = 0;
 
 function usageJson(response) {
@@ -285,21 +287,38 @@ function usageJson(response) {
   return response.json();
 }
 
+function transcriptTotals(hours) {
+  if (!pendingTokens.has(hours)) {
+    var totals = fetch('/api/tokens?hours=' + hours).then(usageJson)
+      .catch(function () { return null; }) // The call estimate still works without a transcript.
+      .finally(function () { pendingTokens.delete(hours); });
+    pendingTokens.set(hours, totals);
+  }
+  return pendingTokens.get(hours);
+}
+
 function fetchUsage() {
+  if (document.body.classList.contains('view-contexts')) return Promise.resolve();
   var request = ++usageRequest;
   var agent = state.selectedAgentId;
-  var url = '/api/usage?hours=' + usagePeriodHours;
+  var hours = usagePeriodHours;
+  var url = '/api/usage?hours=' + hours;
   if (agent) url += '&agent=' + encodeURIComponent(agent);
 
-  // Transcript totals cover all sessions. An individual agent only has call estimates.
-  return Promise.all([
-    fetch(url).then(usageJson),
-    agent ? null : fetch('/api/tokens?hours=' + usagePeriodHours).then(usageJson).catch(function () { return null; }),
-  ]).then(function (results) {
+  // A first transcript scan can take much longer than the tool counts. Show the estimate immediately.
+  var tokens = agent ? null : transcriptTotals(hours);
+  return fetch(url).then(usageJson).then(function (data) {
     if (request !== usageRequest) return;
-    usageData = results[0];
-    tokenData = results[1];
+    usageData = data;
+    if (agent || tokenPeriod !== hours) tokenData = null;
     renderUsage();
+    if (!tokens) return;
+    return tokens.then(function (totals) {
+      if (request !== usageRequest) return;
+      tokenPeriod = hours;
+      tokenData = totals;
+      renderUsage();
+    });
   }).catch(function () {
     if (request !== usageRequest) return;
     usageData = tokenData = null;
