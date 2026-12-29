@@ -1,6 +1,7 @@
 // Agent status and "last action" derived from the agent's latest hook event.
 
 import type { Agent } from '../db.ts';
+import { isTurnEnd } from '../tool-calls.ts';
 import type { AgentStatus, AgentView } from './types.ts';
 import type { ContextRow, ContextStore, LatestEvent } from './store.ts';
 
@@ -22,16 +23,16 @@ function notificationAsks(latest: LatestEvent, before: string | null | undefined
   const message = text(input.message);
   if (message.includes('waiting for your input')) return false;
   if (message.includes('permission') || message.includes('approv')) return true;
-  return typeof before === 'string' && before.toLowerCase() !== 'stop';
+  return typeof before === 'string' && !isTurnEnd(before);
 }
 
 type Standing = 'asks' | 'finished' | 'active';
 
 function standing(latest: LatestEvent, before: string | null | undefined): Standing {
-  const type = latest.event_type.toLowerCase();
+  const type = latest.event_type.toLowerCase().replaceAll('_', '');
   if (type === 'permissionrequest') return 'asks';
   if (type === 'notification') return notificationAsks(latest, before) ? 'asks' : 'finished';
-  return type === 'stop' ? 'finished' : 'active';
+  return isTurnEnd(type) ? 'finished' : 'active';
 }
 
 /**

@@ -110,8 +110,8 @@ function buildHookEntries(): { event: string; entry: HookEntry }[] {
         description: 'Switchyard: report tool use and fetch instructions',
       },
     },
-    {
-      event: 'PostToolUse',
+    ...(['PostToolUse', 'PostToolUseFailure'] as const).map((event) => ({
+      event,
       entry: {
         matcher: '*',
         hooks: [
@@ -122,9 +122,9 @@ function buildHookEntries(): { event: string; entry: HookEntry }[] {
             timeout: 5,
           },
         ],
-        description: 'Switchyard: report tool completion',
+        description: event === 'PostToolUse' ? 'Switchyard: report tool completion' : 'Switchyard: report tool failure',
       },
-    },
+    })),
     {
       event: 'SubagentStart',
       entry: {
@@ -216,6 +216,7 @@ export function installHooks(settingsPath: string = DEFAULT_SETTINGS_PATH): void
   console.log('  Hooks installed:');
   console.log('    - PreToolUse     -> report events + fetch instructions');
   console.log('    - PostToolUse    -> report tool completion');
+  console.log('    - PostToolUseFailure -> report failed tools');
   console.log('    - SubagentStart  -> report subagent spawn');
   console.log('    - SubagentStop   -> report subagent end');
   console.log('    - Stop           -> report session end');

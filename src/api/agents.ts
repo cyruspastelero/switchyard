@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { getAgents, getAgent, updateAgent, deleteAgent, deleteDisconnectedAgents, getAgentEvents } from '../db.ts';
+import { eventBus } from '../services/event-bus.ts';
 import { parseBody, sendJson, extractId, parseQuery, unknownFields, FIELD_LIMITS } from './utils.ts';
 
 /**
@@ -84,6 +85,7 @@ export async function handleAgents(
       sendJson(res, 500, { error: 'Failed to update agent' });
       return;
     }
+    eventBus.emit('agent:update', updated);
     sendJson(res, 200, updated);
     return;
   }
@@ -93,6 +95,7 @@ export async function handleAgents(
     // Special: "disconnected" deletes all disconnected agents
     if (agentId === 'disconnected') {
       const count = deleteDisconnectedAgents();
+      if (count > 0) eventBus.emit('agents', getAgents());
       sendJson(res, 200, { deleted: count });
       return;
     }
@@ -101,6 +104,7 @@ export async function handleAgents(
       sendJson(res, 404, { error: 'Agent not found' });
       return;
     }
+    eventBus.emit('agents', getAgents());
     sendJson(res, 200, { ok: true });
     return;
   }

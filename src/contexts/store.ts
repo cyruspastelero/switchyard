@@ -1,5 +1,6 @@
 // SQLite persistence for contexts. Tables are created against the shared DB handle.
 
+import { TOOL_CALL_SQL } from '../tool-calls.ts';
 import type { Db } from '../sqlite.ts';
 import type { AssignSource, NameSetBy, SnapshotWindow } from './types.ts';
 
@@ -180,10 +181,10 @@ export function createContextStore(db: Db) {
       "SELECT event_type FROM events WHERE agent_id = ? AND event_type != 'Notification' ORDER BY id DESC LIMIT 1",
     ),
     sessionInputs: db.prepare(
-      'SELECT tool_input FROM events WHERE session_id = ? AND tool_input IS NOT NULL ORDER BY id DESC LIMIT ?',
+      `SELECT tool_input FROM events WHERE session_id = ? AND ${TOOL_CALL_SQL} AND tool_input IS NOT NULL ORDER BY id DESC LIMIT ?`,
     ),
     toolCalls: db.prepare(
-      "SELECT COUNT(*) AS n FROM events WHERE agent_id = ? AND timestamp >= ? AND tool_name IS NOT NULL AND tool_name != ''",
+      `SELECT COUNT(*) AS n FROM events WHERE agent_id = ? AND timestamp >= ? AND ${TOOL_CALL_SQL}`,
     ),
   };
 

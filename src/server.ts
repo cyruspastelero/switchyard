@@ -511,6 +511,9 @@ export function createServer(port: number = 4280, bindLocal: boolean = true, opt
     });
 
     // Forward event bus events to this WebSocket client
+    const onAgents = (data: unknown) => {
+      if (ws.isOpen) ws.send(JSON.stringify({ type: 'agents', data }));
+    };
     const onAgentUpdate = (d: unknown) => {
       if (ws.isOpen) {
         ws.send(JSON.stringify({ type: 'agent:update', data: d }));
@@ -525,6 +528,9 @@ export function createServer(port: number = 4280, bindLocal: boolean = true, opt
       if (ws.isOpen) {
         ws.send(JSON.stringify({ type: 'mission:update', data: d }));
       }
+    };
+    const onMissionDelete = (data: { id: string }) => {
+      if (ws.isOpen) ws.send(JSON.stringify({ type: 'mission:delete', data }));
     };
     const onInstructionNew = (d: unknown) => {
       if (ws.isOpen) {
@@ -542,18 +548,22 @@ export function createServer(port: number = 4280, bindLocal: boolean = true, opt
       }
     };
 
+    eventBus.on('agents', onAgents);
     eventBus.on('agent:update', onAgentUpdate);
     eventBus.on('event:new', onEventNew);
     eventBus.on('mission:update', onMissionUpdate);
+    eventBus.on('mission:delete', onMissionDelete);
     eventBus.on('instruction:new', onInstructionNew);
     eventBus.on('instruction:delivered', onInstructionDelivered);
     eventBus.on('security:event', onSecurityEvent);
 
     ws.onClose(() => {
       unsubscribeContexts();
+      eventBus.off('agents', onAgents);
       eventBus.off('agent:update', onAgentUpdate);
       eventBus.off('event:new', onEventNew);
       eventBus.off('mission:update', onMissionUpdate);
+      eventBus.off('mission:delete', onMissionDelete);
       eventBus.off('instruction:new', onInstructionNew);
       eventBus.off('instruction:delivered', onInstructionDelivered);
       eventBus.off('security:event', onSecurityEvent);

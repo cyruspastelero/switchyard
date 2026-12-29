@@ -280,5 +280,6 @@ function handleDeleteMission(missionId: string, res: ServerResponse): void {
     return;
   }
 
+  eventBus.emit('mission:delete', { id: missionId });
   sendJson(res, 200, { id: missionId, deleted: true });
 }

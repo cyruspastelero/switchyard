@@ -10,7 +10,7 @@
  * Behavior:
  *   1. Reads JSON from stdin
  *   2. POSTs the event to the Switchyard server (fire-and-forget, 2s timeout)
- *   3. On PreToolUse: GETs pending instructions and writes them to stderr
+ *   3. On PreToolUse: GETs pending instructions and returns them as additional context
  *   4. NEVER crashes, NEVER blocks Claude Code — all errors are silently caught
  *   5. Always exits 0
  */
@@ -71,6 +71,12 @@ function httpRequest(method, path, body) {
       }
 
       const req = http.request(options, (res) => {
+        res.on('error', () => resolve(null));
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          resolve(null);
+          return;
+        }
         const chunks = [];
         res.on('data', (chunk) => chunks.push(chunk));
         res.on('end', () => {
@@ -115,6 +121,23 @@ function readStdin() {
   });
 }
 
+// Keep only fields the server can redact and summarize. It needs a little extra text to redact across the preview cut.
+function toolResult(input, eventType) {
+  const response = input.tool_response ?? input.tool_output;
+  if (eventType === 'PostToolUseFailure') {
+    const error = input.error || response?.error;
+    return { is_error: true, error: typeof error === 'string' ? error.slice(0, 800) : undefined };
+  }
+  if (typeof response === 'string') return response.slice(0, 800);
+  if (!response || typeof response !== 'object') return null;
+  const result = {};
+  for (const key of ['error', 'stderr', 'preview', 'stdout', 'content', 'output', 'result', 'text']) {
+    if (typeof response[key] === 'string') result[key] = response[key].slice(0, 800);
+  }
+  if (response.is_error === true || response.error === true) result.is_error = true;
+  return result;
+}
+
 async function main() {
   // 1. Read JSON from stdin
   let stdinData = {};
@@ -131,7 +154,7 @@ async function main() {
   const eventType = process.env.CLAUDE_HOOK_EVENT_NAME || stdinData.hook_event_name || 'unknown';
   const sessionId = process.env.CLAUDE_SESSION_ID || stdinData.session_id || process.ppid?.toString() || 'unknown';
   const model = process.env.CLAUDE_MODEL || stdinData.model || null;
-  const cwd = process.cwd();
+  const cwd = typeof stdinData.cwd === 'string' && path.isAbsolute(stdinData.cwd) ? stdinData.cwd : process.cwd();
 
   // 3. Extract agent_id from stdin JSON (default 'main')
   const agentId = stdinData.agent_id || 'main';
@@ -152,40 +175,26 @@ async function main() {
     event_type: eventType,
     tool_name: stdinData.tool_name || null,
     tool_input: toolInput,
-    tool_output: stdinData.tool_output || null,
+    tool_output: toolResult(stdinData, eventType),
     cwd,
     model,
   };
 
-  // 5. POST event to Switchyard (fire-and-forget)
-  const postPromise = httpRequest('POST', '/api/events', event);
-
-  // 6. For PreToolUse: fetch and display pending instructions
-  if (eventType === 'PreToolUse') {
-    // Wait for POST to complete first so the agent is registered
-    await postPromise;
-
-    const instructions = await httpRequest(
-      'GET',
-      `/api/instructions/${encodeURIComponent(compositeId)}`,
-      null,
-    );
-
-    if (Array.isArray(instructions) && instructions.length > 0) {
-      for (const instruction of instructions) {
-        // Write to stderr — Claude Code surfaces stderr as warnings to the agent
-        process.stderr.write(
-          `[Switchyard] ${instruction.message}\n`,
-        );
-      }
-    }
-  } else {
-    // For non-PreToolUse events, just await the POST
-    await postPromise;
+  // Register the agent before looking for queued instructions.
+  await httpRequest('POST', '/api/events', event);
+  if (eventType !== 'PreToolUse') return;
+  const instructions = await httpRequest('GET', `/api/instructions/${encodeURIComponent(compositeId)}`, null);
+  if (!Array.isArray(instructions)) return;
+  const additionalContext = instructions
+    .filter((item) => typeof item?.message === 'string' && item.message.trim())
+    .map((item) => `[Switchyard] ${item.message}`)
+    .join('\n');
+  if (additionalContext) {
+    process.stdout.write(JSON.stringify({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext },
+    }) + '\n');
   }
 }
 
-// Run and always exit 0
-main()
-  .then(() => process.exit(0))
-  .catch(() => process.exit(0));
+// Monitoring failures must never block a tool. Let stdout flush on a normal exit.
+main().catch(() => { process.exitCode = 0; });

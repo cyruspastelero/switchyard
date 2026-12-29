@@ -193,3 +193,38 @@ describe('DELETE /api/agents/:id', () => {
     expect(data.deleted).toBeGreaterThanOrEqual(0);
   });
 });
+
+it('renames_and_removals_reach_every_connected_dashboard', async () => {
+  const { eventBus } = await import('../../src/services/event-bus.ts');
+  const { updateAgent } = await import('../../src/db.ts');
+  for (const session_id of ['first-removed', 'next-removed']) {
+    await hf(BASE + '/api/events', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id, agent_id: 'main', event_type: 'PreToolUse', tool_name: 'Read', tool_input: {} }),
+    });
+  }
+  const names: string[] = [];
+  const lists: string[][] = [];
+  const rename = (agent: { id: string; name: string }) => { if (agent.id === 'first-removed:main') names.push(agent.name); };
+  const sync = (agents: readonly { id: string }[]) => { lists.push(agents.map((agent) => agent.id)); };
+  eventBus.on('agent:update', rename);
+  eventBus.on('agents', sync);
+  try {
+    const url = BASE + '/api/agents/first-removed%3Amain';
+    const res = await f(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Research' }) });
+    expect(res.status).toBe(200);
+    expect((await f(url, { method: 'DELETE' })).status).toBe(200);
+    updateAgent('next-removed:main', { status: 'disconnected' });
+    const clear = await f(BASE + '/api/agents/disconnected', { method: 'DELETE' });
+    expect(clear.status).toBe(200);
+    expect(names).toEqual(['Research']);
+    expect(lists).toHaveLength(2);
+    expect(lists[0].includes('first-removed:main')).toBe(false);
+    expect(lists[0].includes('next-removed:main')).toBe(true);
+    expect(lists[1].includes('next-removed:main')).toBe(false);
+    expect(lists[1].includes('agent-test-sess:main')).toBe(true);
+  } finally {
+    eventBus.off('agent:update', rename);
+    eventBus.off('agents', sync);
+  }
+});

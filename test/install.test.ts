@@ -64,6 +64,7 @@ describe('install', () => {
   it('install_twice_leaves_one_hook_per_event', () => {
     installHooks(settingsPath);
     installHooks(settingsPath);
+    expect(read().hooks!.PostToolUseFailure?.[0].hooks?.[0].async).toBe(true);
     for (const entries of Object.values(read().hooks!)) {
       expect(entries).toHaveLength(1);
     }
