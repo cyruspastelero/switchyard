@@ -4,15 +4,19 @@
   var input = document.getElementById('code-input');
   var error = document.getElementById('login-error');
 
+  var checking = false;
+  var opening = false;
+
   form.addEventListener('submit', function(e) {
     e.preventDefault();
+    if (checking) return;
     var code = input.value.trim();
-    if (code.length !== 6) {
+    if (!/^\d{6}$/.test(code)) {
       error.textContent = 'Enter the 6-digit code';
       return;
     }
-    error.textContent = '';
-
+    checking = true;
+    input.readOnly = true;
     error.textContent = 'Checking the code\u2026';
     error.style.color = 'var(--text-muted)';
 
@@ -25,18 +29,16 @@
       .then(function(res) {
         error.style.color = '';
         if (res.ok) {
-          error.textContent = '';
-          // Small delay to let the cookie settle
-          setTimeout(function() { window.location.href = '/'; }, 200);
+          opening = true;
+          error.textContent = 'Opening dashboard…';
+          window.location.replace('/');
         } else if (res.status === 429) {
           error.textContent = 'Too many attempts. Wait 15 minutes.';
           input.value = '';
         } else if (res.status === 401) {
-          return res.json().then(function(body) {
-            error.textContent = 'Wrong code. Copy the current one from the Switchyard menu and try again.';
-            input.value = '';
-            input.focus();
-          });
+          error.textContent = 'Wrong code. Copy the current one from the Switchyard menu and try again.';
+          input.value = '';
+          input.focus();
         } else {
           error.textContent = 'Server error (' + res.status + '). Try again.';
           input.value = '';
@@ -45,13 +47,18 @@
       })
       .catch(function(err) {
         error.style.color = '';
-        error.textContent = 'Cannot reach the server. Start it with: switchyard install-service';
+        error.textContent = 'Cannot reach the server. Check that Switchyard is running and try again.';
+      })
+      .finally(function() {
+        if (opening) return;
+        input.readOnly = false;
+        checking = false;
       });
   });
 
   // Auto-submit when 6 digits entered
   input.addEventListener('input', function() {
-    input.value = input.value.replace(/\D/g, '');
+    input.value = input.value.replace(/\D/g, '').slice(0, 6);
     if (input.value.length === 6) {
       form.dispatchEvent(new Event('submit'));
     }

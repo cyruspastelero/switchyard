@@ -10,6 +10,8 @@ class El {
   classList = { add: (...c: string[]) => { this.className = [this.className, ...c].join(' ').trim(); },
     remove: (...c: string[]) => { this.className = this.className.split(' ').filter((x) => !c.includes(x)).join(' '); } };
   constructor(tag: string) { this.tag = tag; }
+  focus() {}
+  showModal() {}
   appendChild(c: El): El { this.children.push(c); return c; }
   setAttribute(k: string, v: string): void { this.attrs[k] = v; if (k === 'value') this.value = v; }
   getAttribute(k: string): string | null { return this.attrs[k] ?? null; }
@@ -17,6 +19,7 @@ class El {
   contains(e: El): boolean { return this.all().includes(e); }
   addEventListener(type: string, fn: (e?: unknown) => void): void { this.listeners[type] = fn; }
   get lastChild(): El { return this.children[this.children.length - 1]; }
+  get elements(): El[] { return this.all().filter((el) => ['button', 'input', 'select'].includes(el.tag)); }
   all(): El[] { return [this as El].concat(...this.children.map((c) => c.all())); }
   text(): string { return this.textContent + this.children.map((c) => c.text()).join(''); }
 }
@@ -211,7 +214,7 @@ describe('dragging a window onto a context card or onto Unsorted', () => {
   const results: Promise<{ notice: string; followUp?: { label: string; toast: boolean; run: () => Promise<{ notice: string }> } }>[] = [];
   const editing: boolean[] = [];
   const all = { ...deps, data: () => ({ desktopList: null }), editing: (on: boolean) => editing.push(on),
-    request: (method: string, path: string, b: unknown) => { sent.push({ method, path, body: b }); return Promise.resolve({ moving: false, desktop: null }); },
+    request: (method: string, path: string, b: unknown) => { sent.push({ method, path, body: b }); return Promise.resolve({ moving: false, desktop: null, undoId: 'receipt' }); },
     act: (_key: string, fn: () => Promise<never>) => { results.push(fn()); return Promise.resolve(); } };
   const drag = (window.MCDragDrop as (x: unknown) => Drag)(all);
   const devx = new El('article'), aral = new El('article'), box = new El('section');
@@ -253,21 +256,21 @@ describe('dragging a window onto a context card or onto Unsorted', () => {
     expect(aral.className).not.toContain('drop-');
     expect(aral.attrs['data-drop-note']).toBe(undefined);
     const res = await results[0];
-    expect(sent[0]).toEqual({ method: 'POST', path: '/api/contexts/assign', body: { windowKey: 'w1', contextId: 'a' } });
+    expect(sent[0]).toEqual({ method: 'POST', path: '/api/contexts/move', body: { windowKeys: ['w1'], contextId: 'a' } });
     expect(res.notice).toBe('Moved to aral');
     expect(res.followUp!.toast).toBe(true);
     expect((await res.followUp!.run()).notice).toBe('Moved back to devx');
-    expect(sent[1]).toEqual({ method: 'POST', path: '/api/contexts/assign', body: { windowKey: 'w1', contextId: 'd' } });
+    expect(sent[1]).toEqual({ method: 'POST', path: '/api/contexts/move/undo', body: { undoId: 'receipt' } });
   });
 
   it('dropping_on_unsorted_unassigns_and_undo_assigns_back', async () => {
     sorted.listeners.dragstart(event());
     box.listeners.drop(event());
     const res = await results[1];
-    expect(sent[2]).toEqual({ method: 'POST', path: '/api/contexts/unassign', body: { windowKey: 'w1' } });
+    expect(sent[2]).toEqual({ method: 'POST', path: '/api/contexts/move', body: { windowKeys: ['w1'], contextId: null } });
     expect(res.notice).toBe('Moved to Unsorted');
     await res.followUp!.run();
-    expect(sent[3]).toEqual({ method: 'POST', path: '/api/contexts/assign', body: { windowKey: 'w1', contextId: 'd' } });
+    expect(sent[3]).toEqual({ method: 'POST', path: '/api/contexts/move/undo', body: { undoId: 'receipt' } });
   });
 
   it('an_unsorted_window_cannot_drop_on_unsorted', () => {
@@ -289,4 +292,52 @@ describe('dragging a window onto a context card or onto Unsorted', () => {
     expect(body.className).not.toContain('ctx-dragging');
     expect(editing.filter((on) => on).length).toBe(editing.filter((on) => !on).length);
   });
+});
+
+describe('capturing layouts', () => {
+  async function capture(answer: string | null) {
+    const { window, deps } = load(['contexts-logic.js', 'layouts.js'], { prompt: () => answer });
+    const saved: unknown[] = [];
+    let pending = Promise.resolve();
+    const render = window.MCLayouts as (d: unknown) => { section: (data: unknown, control: boolean) => El };
+    const panel = render({
+      ...deps,
+      act: (_key: string, action: () => Promise<void>) => { pending = action(); },
+      request: async (_method: string, _path: string, body: unknown) => { saved.push(body); return { name: 'Reading' }; },
+    });
+    panel.section({ layouts: [] }, true).all().find((el) => el.attrs['data-fk'] === 'layout-save')!.listeners.click();
+    await pending;
+    return saved;
+  }
+
+  it('uses_the_chosen_name_for_the_current_desktop', async () => {
+    expect(await capture('  Reading  ')).toEqual([{ name: 'Reading' }]);
+  });
+
+  it('cancelling_never_tells_the_mac_to_capture_a_layout', async () => {
+    expect(await capture(null)).toEqual([]);
+    expect(await capture('   ')).toEqual([]);
+  });
+});
+
+
+it('creating_a_context_on_desktop_ten_keeps_its_server_assignment', async () => {
+  const { window, body, deps } = load(['contexts-logic.js', 'new-context.js']);
+  const contexts = Array.from({ length: 9 }, (_, i) => ({ key: i + 1, id: String(i), windows: [] }));
+  const calls: string[] = [];
+  const newContext = window.MCNewContext as (d: unknown) => { open: () => void };
+  newContext({
+    ...deps,
+    data: () => ({ contexts, windowControl: true, desktopMode: 'desktops', desktopCount: 11, unsorted: [] }),
+    request: async (method: string) => { calls.push(method); return { id: 'created', key: null, desktop: 10, desktopShared: false }; },
+  }).open();
+  const fields = body.all();
+  fields.find((el) => el.attrs.id === 'nc-name')!.value = 'Reading';
+  fields.find((el) => el.attrs.id === 'nc-desktop')!.value = '10';
+  const form = fields.find((el) => el.tag === 'form')!;
+  form.listeners.submit({ preventDefault() {} });
+  expect(form.elements.every((el) => el.disabled)).toBe(true);
+  form.listeners.submit({ preventDefault() {} });
+  await new Promise((r) => setImmediate(r));
+  expect(calls).toEqual(['POST']);
 });

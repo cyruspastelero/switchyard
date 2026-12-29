@@ -81,28 +81,37 @@ function isOpenMission(m) { return (m.status || 'queued') !== 'completed'; }
 
 // Wire up filter buttons
 var $agentFilters = document.getElementById('agent-filters');
+var clearingAgents = false;
+function clearOldAgents() {
+  if (clearingAgents) return;
+  if (!state.agents.some(function (a) { return a.status === 'disconnected'; })) {
+    showToast('No disconnected agents');
+    return;
+  }
+  if (!window.confirm('Remove disconnected agents? Their recorded events will stay in the timeline.')) return;
+  clearingAgents = true;
+  fetch('/api/agents/disconnected', { method: 'DELETE', credentials: 'include' })
+    .then(function (res) {
+      if (res.status === 401) { window.location.href = '/login'; return null; }
+      if (!res.ok) throw new Error('Failed to clear disconnected agents.');
+      return res.json();
+    })
+    .then(function (data) {
+      if (!data) return;
+      if (!state.connected) {
+        handleMessage({ type: 'agents', data: state.agents.filter(function (a) { return a.status !== 'disconnected'; }) });
+      }
+      showToast('Removed ' + data.deleted + ' disconnected agent' + (data.deleted === 1 ? '' : 's'));
+    })
+    .catch(function () { showToast('Failed to clear disconnected agents.'); })
+    .finally(function () { clearingAgents = false; });
+}
+
 if ($agentFilters) {
   $agentFilters.addEventListener('click', function (e) {
-    // Clear old agents button
-    var clearBtn = e.target.closest('.agent-clear-btn');
-    if (clearBtn) {
+    if (e.target.closest('.agent-clear-btn')) {
       e.stopPropagation();
-      fetch('/api/agents/disconnected', { method: 'DELETE', credentials: 'include' })
-        .then(function (res) {
-          if (res.status === 401) { window.location.href = '/login'; return null; }
-          return res.json();
-        })
-        .then(function (data) {
-          if (!data) return;
-          var count = data.deleted || 0;
-          if (count === 0) { showToast('No disconnected agents'); return; }
-          // Remove from local state
-          state.agents = state.agents.filter(function (a) { return a.status !== 'disconnected'; });
-          renderAgents();
-          updateHeaderStats();
-          showToast('Cleared ' + count + ' old agent' + (count !== 1 ? 's' : ''));
-        })
-        .catch(function () { showToast('Failed to clear agents'); });
+      clearOldAgents();
       return;
     }
 
@@ -112,6 +121,7 @@ if ($agentFilters) {
     var filter = btn.getAttribute('data-filter');
     if (!filter) return;
     agentFilter = filter;
+    state.focusedRow[0] = 0;
     $agentFilters.querySelectorAll('.agent-filter-btn').forEach(function (b) {
       b.classList.toggle('active', b.getAttribute('data-filter') === filter);
     });
@@ -138,12 +148,35 @@ function buildAgentTree() {
   return { sessions: sessions, orphans: orphans };
 }
 
-function buildAgentRow(agent, isSub, isLast, flatIdx) {
+function copyAgentValue(value, notice) {
+  function fallback() {
+    var previous = document.activeElement;
+    var text = document.createElement('textarea');
+    text.value = value;
+    text.style.position = 'fixed';
+    text.style.opacity = '0';
+    document.body.appendChild(text);
+    var copied = false;
+    try {
+      text.select();
+      copied = document.execCommand('copy');
+    } catch (err) {
+      copied = false;
+    } finally {
+      text.remove();
+      if (previous && previous.focus) previous.focus({ preventScroll: true });
+    }
+    showToast(copied ? notice : 'Could not copy. Check clipboard permissions.');
+  }
+  if (!navigator.clipboard) return fallback();
+  return navigator.clipboard.writeText(value).then(function () { showToast(notice); }, fallback);
+}
+
+function buildAgentRow(agent, isSub, isLast) {
   var statusClass = agent.status || 'active';
   var name = agentDisplayName(agent);
-  var focused = (state.activePanel === 0 && state.focusedRow[0] === flatIdx);
   var selected = (state.selectedAgentId === agent.id);
-  var rowClass = 'agent-row' + (focused ? ' focused' : '') + (selected ? ' selected' : '') + (isSub ? ' subagent' : ' main-agent');
+  var rowClass = 'agent-row' + (selected ? ' selected' : '') + (isSub ? ' subagent' : ' main-agent');
 
   var dotChar = STATUS_DOTS[statusClass] || STATUS_DOTS.disconnected;
   var dot = createEl('span', { className: 'agent-dot ' + statusClass, textContent: dotChar });
@@ -233,59 +266,19 @@ function buildAgentRow(agent, isSub, isLast, flatIdx) {
     children.push(createEl('div', { className: 'agent-stats', textContent: statParts.join('  ·  ') }));
   }
 
-  // Quick-action buttons (visible on hover)
   var quickActions = createEl('div', { className: 'agent-quick-actions' });
-
-  if (agent.cwd) {
-    var copyPathBtn = createEl('button', { className: 'agent-quick-btn', textContent: '\u2398 Copy Path' });
-    (function (cwd) {
-      copyPathBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        navigator.clipboard.writeText(cwd).then(function () {
-          showToast('Copied: ' + cwd);
-        }).catch(function () {
-          // Fallback for non-HTTPS
-          var ta = document.createElement('textarea');
-          ta.value = cwd;
-          ta.style.position = 'fixed';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand('copy');
-          ta.remove();
-          showToast('Copied: ' + cwd);
-        });
-      });
-    })(agent.cwd);
-    quickActions.appendChild(copyPathBtn);
+  function copyAction(label, value, notice) {
+    if (!value) return;
+    var button = createEl('button', { className: 'agent-quick-btn', textContent: label });
+    button.addEventListener('click', function (event) {
+      event.stopPropagation();
+      copyAgentValue(value, notice);
+    });
+    quickActions.appendChild(button);
   }
-
-  if (agent.session_id) {
-    var copyIdBtn = createEl('button', { className: 'agent-quick-btn', textContent: '\u2397 Copy ID' });
-    (function (sid) {
-      copyIdBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        navigator.clipboard.writeText(sid).then(function () {
-          showToast('Copied session ID');
-        }).catch(function () {
-          var ta = document.createElement('textarea');
-          ta.value = sid;
-          ta.style.position = 'fixed';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand('copy');
-          ta.remove();
-          showToast('Copied session ID');
-        });
-      });
-    })(agent.session_id);
-    quickActions.appendChild(copyIdBtn);
-  }
-
-  if (quickActions.childNodes.length > 0) {
-    children.push(quickActions);
-  }
+  copyAction('Copy path', agent.cwd, 'Copied project path');
+  copyAction('Copy ID', agent.session_id, 'Copied session ID');
+  if (quickActions.childNodes.length) children.push(quickActions);
 
   // Store tooltip data for custom tooltip
   var tipParts = [];
@@ -346,7 +339,6 @@ function renderAgentRows() {
   }
 
   var tree = buildAgentTree();
-  var flatIdx = 0;
   var sessionIds = Object.keys(tree.sessions);
   var visibleCount = 0;
 
@@ -354,17 +346,12 @@ function renderAgentRows() {
     var group = tree.sessions[sid];
     var main = group.main;
     var subs = group.subs;
-    var isCollapsed = isSessionCollapsed(sid, !!main);
 
     // Filter: skip entire session if no agents match
     var mainMatches = main && matchesAgentFilter(main);
     var matchingSubs = subs.filter(matchesAgentFilter);
-    if (!mainMatches && matchingSubs.length === 0) {
-      // Still increment flatIdx for hidden agents
-      if (main) flatIdx++;
-      flatIdx += subs.length;
-      return;
-    }
+    if (!mainMatches && matchingSubs.length === 0) return;
+    var isCollapsed = isSessionCollapsed(sid, !!mainMatches);
 
     var container = createEl('div', { className: 'agent-group' + (isCollapsed ? ' session-collapsed' : '') });
 
@@ -372,14 +359,12 @@ function renderAgentRows() {
     if (main && mainMatches) {
       main._subCount = matchingSubs.length;
       main._sessionCollapsed = isCollapsed;
-      container.appendChild(buildAgentRow(main, false, false, flatIdx++));
+      container.appendChild(buildAgentRow(main, false, false));
       visibleCount++;
-    } else if (main) {
-      flatIdx++;
     }
 
     // Session label — only when there's no main agent for this group
-    if (!main && matchingSubs.length > 0) {
+    if (!mainMatches && matchingSubs.length > 0) {
       // Try to get project name from first sub's cwd
       var groupLabel = 'Subagents';
       var firstSub = matchingSubs[0];
@@ -391,7 +376,7 @@ function renderAgentRows() {
       subToggle.setAttribute('tabindex', '0');
       subToggle.setAttribute('aria-expanded', String(!isCollapsed));
       subToggle.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggleSessionCollapse(sid, !!main); }
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggleSessionCollapse(sid, !!mainMatches); }
       });
       container.appendChild(subToggle);
     }
@@ -401,7 +386,7 @@ function renderAgentRows() {
       container.addEventListener('click', function (e) {
         if (e.target.closest('.agent-sub-toggle')) {
           e.stopPropagation();
-          toggleSessionCollapse(capturedSid, !!main);
+          toggleSessionCollapse(capturedSid, !!mainMatches);
         }
       });
     })(sid);
@@ -411,16 +396,12 @@ function renderAgentRows() {
       var subContainer = createEl('div', { className: 'agent-subs' });
       matchingSubs.forEach(function (sub, j) {
         sub._subCount = 0;
-        subContainer.appendChild(buildAgentRow(sub, true, j === matchingSubs.length - 1, flatIdx++));
+        subContainer.appendChild(buildAgentRow(sub, true, j === matchingSubs.length - 1));
         visibleCount++;
       });
       container.appendChild(subContainer);
-    } else {
-      flatIdx += matchingSubs.length;
     }
     if (isCollapsed) visibleCount += matchingSubs.length; // counted, just folded away
-    // Advance flatIdx past non-matching subs
-    flatIdx += subs.length - matchingSubs.length;
 
     $agentsList.appendChild(container);
   });
@@ -428,10 +409,8 @@ function renderAgentRows() {
   tree.orphans.forEach(function (agent) {
     if (matchesAgentFilter(agent)) {
       agent._subCount = 0;
-      $agentsList.appendChild(buildAgentRow(agent, false, true, flatIdx++));
+      $agentsList.appendChild(buildAgentRow(agent, false, true));
       visibleCount++;
-    } else {
-      flatIdx++;
     }
   });
 
@@ -467,20 +446,41 @@ function patchMission(missionId, fields) {
 }
 
 function deleteMission(missionId) {
-  return fetch('/api/missions/' + missionId, {
+  return fetch('/api/missions/' + encodeURIComponent(missionId), {
     method: 'DELETE',
     credentials: 'include',
   }).then(function (res) {
-    if (res.ok) {
-      state.missions = state.missions.filter(function (m) { return m.id !== missionId; });
-      expandedMissionId = null;
-      renderMissions();
-      updateHeaderStats();
-      showToast('Mission deleted');
-    } else {
-      return res.json().then(function (b) { showToast('Error: ' + (b.error || res.status)); });
+    if (res.ok || res.status === 404) return;
+    return res.json().then(function (body) { throw new Error(body.error || 'Delete failed (' + res.status + ')'); });
+  });
+}
+
+var clearingMissions = false;
+async function removeMissions(missions) {
+  if (clearingMissions || !missions.length) return;
+  var label = missions.length === 1 ? '“' + missions[0].title + '”' : missions.length + ' missions';
+  if (!window.confirm('Delete ' + label + '? This can’t be undone.')) return;
+  clearingMissions = true;
+  var removed = new Set(), errors = [];
+  try {
+    for (var mission of missions) {
+      try {
+        await deleteMission(mission.id);
+        removed.add(mission.id);
+      } catch (err) {
+        errors.push(err.message || 'Could not contact Switchyard.');
+      }
     }
-  }).catch(function () { showToast('Failed to delete mission'); });
+    state.missions = state.missions.filter(function (m) { return !removed.has(m.id); });
+    if (removed.has(expandedMissionId)) expandedMissionId = null;
+    renderMissions();
+    updateHeaderStats();
+    var result = 'Deleted ' + removed.size + (removed.size === 1 ? ' mission.' : ' missions.');
+    if (errors.length) result += ' Kept ' + errors.length + '. ' + errors[0];
+    showToast(result);
+  } finally {
+    clearingMissions = false;
+  }
 }
 
 function buildMissionActions(mission) {
@@ -489,17 +489,17 @@ function buildMissionActions(mission) {
 
   // Simple checklist: toggle done / reopen + delete
   if (status === 'completed') {
-    var reopenBtn = createEl('button', { className: 'mission-action-btn', textContent: '\u21BB REOPEN' });
+    var reopenBtn = createEl('button', { className: 'mission-action-btn', textContent: 'Reopen' });
     reopenBtn.addEventListener('click', function () { patchMission(mission.id, { status: 'queued' }); });
     actions.appendChild(reopenBtn);
   } else {
-    var doneBtn = createEl('button', { className: 'mission-action-btn success', textContent: '\u2713 DONE' });
+    var doneBtn = createEl('button', { className: 'mission-action-btn success', textContent: 'Mark done' });
     doneBtn.addEventListener('click', function () { patchMission(mission.id, { status: 'completed' }); });
     actions.appendChild(doneBtn);
   }
 
-  var delBtn = createEl('button', { className: 'mission-action-btn danger', textContent: '\u2715 DELETE' });
-  delBtn.addEventListener('click', function () { deleteMission(mission.id); });
+  var delBtn = createEl('button', { className: 'mission-action-btn danger', textContent: 'Delete' });
+  delBtn.addEventListener('click', function () { removeMissions([mission]); });
   actions.appendChild(delBtn);
 
   return actions;
@@ -526,14 +526,13 @@ function renderMissionRows(doneCount) {
     $missionsList.appendChild(emptyState('No open missions', 'Every mission is done.'));
   }
 
-  state.missions.forEach(function (mission, i) {
+  state.missions.forEach(function (mission) {
     var status = mission.status || 'queued';
     var isDone = status === 'completed';
     if (isDone && !showCompletedMissions) return;
-    var focused = (state.activePanel === 1 && state.focusedRow[1] === i);
     var isExpanded = expandedMissionId === mission.id;
     var isLinked = state.selectedAgentId && mission.assigned_agent_id === state.selectedAgentId;
-    var rowClass = 'mission-row' + (focused ? ' focused' : '') + (isExpanded ? ' expanded' : '') + (isDone ? ' done' : '') + (isLinked ? ' agent-linked' : '');
+    var rowClass = 'mission-row' + (isExpanded ? ' expanded' : '') + (isDone ? ' done' : '') + (isLinked ? ' agent-linked' : '');
 
     // Simple checkbox-style indicator
     var checkbox = createEl('span', {
@@ -653,24 +652,20 @@ $missionsList.addEventListener('click', function (e) {
   renderMissions();
 });
 
-// Clear completed + failed missions
+// Clear only the missions that appear in the completed group.
 var $clearDone = document.getElementById('clear-done-missions');
 if ($clearDone) {
   $clearDone.addEventListener('click', function () {
-    var done = state.missions.filter(function (m) { return m.status === 'completed' || m.status === 'failed'; });
-    if (done.length === 0) { showToast('No completed missions'); return; }
-    done.forEach(function (m) { deleteMission(m.id); });
-    showToast('Cleared ' + done.length + ' mission' + (done.length !== 1 ? 's' : ''));
+    var done = state.missions.filter(function (m) { return m.status === 'completed'; });
+    if (!done.length) return showToast('No completed missions');
+    return removeMissions(done);
   });
 }
 
 var $clearAll = document.getElementById('clear-all-missions');
 if ($clearAll) {
   $clearAll.addEventListener('click', function () {
-    if (state.missions.length === 0) { showToast('No missions'); return; }
-    var count = state.missions.length;
-    state.missions.slice().forEach(function (m) { deleteMission(m.id); });
-    showToast('Cleared all ' + count + ' missions');
+    if (!state.missions.length) return showToast('No missions');
+    return removeMissions(state.missions.slice());
   });
 }
-

@@ -1,5 +1,7 @@
 import { describe, it, expect } from '../support/harness.ts';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
 const require = createRequire(import.meta.url);
 type Win = { key: string; app: string; bundleId: string; title: string; name: string };
@@ -76,4 +78,53 @@ describe('new context window picker', () => {
     expect(logic.createdText('aral', 1)).toBe('Created aral with 1 window');
     expect(logic.createdText('aral', 3)).toBe('Created aral with 3 windows');
   });
+
+  it('offers_the_next_available_desktop_after_option_nine', () => {
+    const contexts = Array.from({ length: 9 }, (_, i) => ({ id: String(i), name: 'c' + i, key: i + 1, windows: [] }));
+    const ten = { id: 'ten', name: 'ten', key: null, desktop: 10, windows: [] };
+    const choice = logic.desktopChoice([...contexts, ten], 14)!;
+    expect(choice.value).toBe('11');
+    expect(choice.options[10].label).toBe('Desktop 11 (next free)');
+  });
+
+  it('handles_an_application_name_that_is_also_a_property_name', () => {
+    expect(logic.windowGroups([w('w', 'constructor', 'test')], [], '')[0].label).toBe('constructor');
+  });
+});
+
+it('a_slow_create_freezes_the_form_and_reenables_it_after_a_failure', async () => {
+  const source = readFileSync(new URL('../../src/dashboard/new-context.js', import.meta.url), 'utf8');
+  const controls: { disabled: boolean }[] = [];
+  const listeners = new Map<string, (e: { preventDefault(): void }) => void>();
+  let open = false;
+  function element(tag: string) {
+    const el = {
+      value: tag === 'input' ? 'Board' : '', disabled: false, elements: controls,
+      showModal() { open = true; }, close() { open = false; }, get open() { return open; },
+      appendChild() {}, focus() {}, setAttribute() {},
+      addEventListener(type: string, fn: (e: { preventDefault(): void }) => void) { listeners.set(tag + ':' + type, fn); },
+    };
+    if (tag === 'input' || tag === 'button' || tag === 'select') controls.push(el);
+    return el;
+  }
+  let reject!: (err: Error) => void;
+  const request = new Promise((_resolve, fail) => { reject = fail; });
+  const start = runInNewContext(source + '\nwindow.MCNewContext', {
+    window: { MCContextsLogic: require('../../src/dashboard/contexts-logic.js') }, document: { body: element('body') },
+  });
+  start({
+    h: element, add: (el: unknown) => el, button: () => element('button'), request: () => request,
+    data: () => ({ unsorted, contexts, windowControl: true, desktopMode: 'desktops', desktopCount: 5 }),
+    appIcon() {},
+  }).open();
+  const event = { preventDefault() {} };
+  listeners.get('form:submit')!(event);
+  expect(controls.every((el) => el.disabled)).toBe(true);
+  listeners.get('dialog:cancel')!(event);
+  expect(open).toBe(true);
+  reject(new Error('Create failed'));
+  await new Promise<void>((done) => setImmediate(done));
+  expect(controls.every((el) => !el.disabled)).toBe(true);
+  listeners.get('dialog:cancel')!(event);
+  expect(open).toBe(false);
 });

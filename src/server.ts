@@ -105,6 +105,7 @@ const DASHBOARD_SCRIPTS: ReadonlySet<string> = new Set([
   'suggestions.js',
   'dragdrop.js',
   'new-context.js',
+  'organizer.js',
   'contexts.js',
 ]);
 

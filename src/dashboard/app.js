@@ -13,55 +13,44 @@
 function setActivePanel(index) {
   state.activePanel = index;
   panels.forEach(function (p, i) {
-    if (i === index) p.classList.add('active-panel');
-    else p.classList.remove('active-panel');
+    p.classList.toggle('active-panel', i === index);
   });
-  renderAgents();
-  renderMissions();
+}
+
+// The rows in the DOM account for filters, folded sessions, grouping and completed missions.
+function panelRows() {
+  return panels[state.activePanel].querySelectorAll('.agent-row-top, .mission-top, .period-tab, .timeline-row[role="button"]');
 }
 
 function cyclePanels(direction) {
   setActivePanel((state.activePanel + direction + panels.length) % panels.length);
+  navigateRows(0);
+}
+
+function focusedIndex(rows) {
+  return Math.max(0, Math.min(rows.length - 1, state.focusedRow[state.activePanel] || 0));
 }
 
 function navigateRows(direction) {
-  var panelIdx = state.activePanel;
-  var listLength = panelIdx === 0 ? state.agents.length : panelIdx === 1 ? state.missions.length : 0;
-  if (listLength === 0) return;
-
-  var list = panelIdx === 0 ? $agentsList : $missionsList;
-  var hadFocus = list.contains(document.activeElement);
-  state.focusedRow[panelIdx] = Math.max(0, Math.min(listLength - 1, state.focusedRow[panelIdx] + direction));
-  if (panelIdx === 0) renderAgents();
-  else renderMissions();
-  // When a row has keyboard focus, j/k move that focus too, not only the highlight.
-  var target = hadFocus && list.querySelector('.focused [tabindex="0"]');
-  if (target) target.focus();
+  var rows = panelRows();
+  if (!rows.length) return;
+  var index = Math.max(0, Math.min(rows.length - 1, focusedIndex(rows) + direction));
+  state.focusedRow[state.activePanel] = index;
+  rows[index].focus();
+  rows[index].scrollIntoView({ block: 'nearest' });
 }
 
 function selectFocusedRow() {
-  if (state.activePanel === 0 && state.agents.length > 0) {
-    var agent = state.agents[state.focusedRow[0]];
-    state.selectedAgentId = agent.id;
-    $commandTarget.textContent = 'to: ' + (agent.name || agent.agent_id || agent.id);
-    $commandInput.disabled = false;
-    $commandInput.placeholder = 'Type instruction...';
-    renderAgents();
-    // Filter timeline and usage to this agent
-    setTimelineFilter(agent.agent_id || agent.id);
-    fetchUsage();
-  } else if (state.activePanel === 1 && state.missions.length > 0) {
-    var mission = state.missions[state.focusedRow[1]];
-    if (!mission) return;
-    expandedMissionId = expandedMissionId === mission.id ? null : mission.id;
-    renderMissions();
-  }
+  var rows = panelRows();
+  if (rows.length) rows[focusedIndex(rows)].click();
 }
 
 // Tabbing into a panel makes it the panel that j/k/Enter act on.
 panels.forEach(function (panel, i) {
-  panel.addEventListener('focusin', function () {
+  panel.addEventListener('focusin', function (event) {
     if (state.activePanel !== i) setActivePanel(i);
+    var index = Array.prototype.indexOf.call(panelRows(), event.target);
+    if (index !== -1) state.focusedRow[i] = index;
   });
 });
 
@@ -90,7 +79,7 @@ function markInstructionDelivered(instr) {
   if (found) {
     found.status = 'delivered';
     renderInstructionLog();
-    showToast('\u2713 Agent received: "' + found.message.slice(0, 40) + (found.message.length > 40 ? '...' : '') + '"');
+    showToast('Instruction picked up by the hook');
   }
 }
 
@@ -116,35 +105,48 @@ function renderInstructionLog() {
 
 // ── Instruction sending ──────────────────────────────────────────────────
 
+$commandInput.addEventListener('input', updateSendButton);
+$commandSend.addEventListener('click', sendInstruction);
+
+var sendingInstruction = false;
+function updateSendButton() {
+  $commandSend.disabled = sendingInstruction || !state.selectedAgentId || !$commandInput.value.trim();
+}
+
 function sendInstruction() {
   var message = $commandInput.value.trim();
-  if (!message || !state.selectedAgentId) return;
-
-  fetch('/api/instructions', {
+  var target = state.selectedAgentId;
+  if (!message || !target || sendingInstruction) return;
+  sendingInstruction = true;
+  updateSendButton();
+  return fetch('/api/instructions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      target_agent_id: state.selectedAgentId,
+      target_agent_id: target,
       message: message,
     }),
   })
     .then(function (res) {
       if (res.ok) {
-        $commandInput.value = '';
-        showToast('Instruction sent');
+        if (state.selectedAgentId === target && $commandInput.value.trim() === message) $commandInput.value = '';
+        showToast('Instruction queued');
       } else {
         return res.json().then(function (body) {
           showToast('Error: ' + (body.error || 'Failed'));
         });
       }
     })
-    .catch(function () { showToast('Failed to send instruction'); });
+    .catch(function () { showToast('Failed to send instruction'); })
+    .finally(function () { sendingInstruction = false; updateSendButton(); });
 }
 
 // ── Keyboard shortcuts ────────────────────────────────────────────────────
 
 document.addEventListener('keydown', function (e) {
+  if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
   var tag = (e.target && e.target.tagName) ? e.target.tagName : '';
+  if (tag === 'SELECT') return;
   var isInput = tag === 'INPUT' || tag === 'TEXTAREA';
 
   // Input-specific handlers
@@ -160,8 +162,17 @@ document.addEventListener('keydown', function (e) {
     return;
   }
 
-  // Contexts view has its own focusable controls: leave Tab and arrows alone.
-  if (document.body.classList.contains('view-contexts') && e.key !== '?' && e.key !== 'Escape') return;
+  // Native dialogs own their keys. Help and Security must not change the selection behind them.
+  if (document.querySelector('dialog[open]')) return;
+  if (!$kbdHelp.classList.contains('hidden')) {
+    if (e.key === '?' || e.key === 'Escape') { e.preventDefault(); toggleHelp(); }
+    return;
+  }
+  if (e.key === 's') { e.preventDefault(); $securityBtn.click(); return; }
+  if (!$securityOverlay.classList.contains('hidden')) return;
+  if (document.body.classList.contains('view-contexts') && e.key !== '?') return;
+  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') &&
+      (e.target.id === 'usage-list' || e.target.id === 'timeline-list')) return;
 
   // A focused button, link or row handles its own Enter and Space; Tab stays native.
   var onControl = tag === 'BUTTON' || tag === 'A' || tag === 'SELECT' ||
@@ -204,7 +215,6 @@ document.addEventListener('keydown', function (e) {
       toggleHelp();
       break;
     case 'Escape':
-      if (!$kbdHelp.classList.contains('hidden')) toggleHelp();
       if (state.timelineFilter) setTimelineFilter(null);
       break;
   }
@@ -219,10 +229,11 @@ $agentsList.addEventListener('click', function (e) {
   state.selectedAgentId = agentId;
   var agent = state.agents.find(function (a) { return a.id === agentId; });
   if (agent) {
-    $commandTarget.textContent = 'to: ' + (agent.name || agent.agent_id || agent.id);
+    $commandTarget.textContent = agentDisplayName(agent);
     $commandInput.disabled = false;
-    $commandInput.placeholder = 'Type instruction...';
-    setTimelineFilter(agent.agent_id || agent.id);
+    $commandInput.placeholder = 'Type an instruction';
+    updateSendButton();
+    setTimelineFilter(agent.id);
   }
   renderAgents();
   renderMissions();
@@ -234,7 +245,7 @@ $timelineFilter.addEventListener('click', function () {
 });
 
 $kbdHelp.addEventListener('click', function (e) {
-  if (e.target === $kbdHelp) $kbdHelp.classList.add('hidden');
+  if (e.target === $kbdHelp) toggleHelp();
 });
 
 // ? Help button: a real button, so keyboard users can open it too. Focus moves into the dialog and back.
@@ -375,6 +386,7 @@ function applyCollapsedState() {
   document.querySelectorAll('.panel[data-panel]').forEach(function (panel) {
     var id = panel.getAttribute('data-panel');
     if (collapsedPanels[id]) panel.classList.add('collapsed');
+    panel.querySelector('.panel-title').setAttribute('aria-expanded', String(!collapsedPanels[id]));
   });
 }
 
@@ -384,10 +396,11 @@ document.addEventListener('click', function (e) {
   var panel = header.closest('.panel[data-panel]');
   if (!panel) return;
   // Don't collapse when clicking interactive elements inside header
-  if (e.target.closest('button, input, .period-tab, .timeline-filter')) return;
+  if (!e.target.closest('.panel-title') && e.target.closest('button, input')) return;
   var id = panel.getAttribute('data-panel');
   panel.classList.toggle('collapsed');
   collapsedPanels[id] = panel.classList.contains('collapsed');
+  panel.querySelector('.panel-title').setAttribute('aria-expanded', String(!collapsedPanels[id]));
   saveCollapsedState(collapsedPanels);
 });
 
@@ -430,13 +443,13 @@ var notificationsEnabled = false;
 var notifiedAgents = {}; // agentId -> last notification type
 
 function requestNotificationPermission() {
-  if ('Notification' in window && Notification.permission === 'default') {
-    Notification.requestPermission().then(function (perm) {
-      notificationsEnabled = (perm === 'granted');
-    });
-  } else {
-    notificationsEnabled = (Notification.permission === 'granted');
-  }
+  var notifications = window.Notification;
+  if (!notifications) return;
+  notificationsEnabled = notifications.permission === 'granted';
+  if (notifications.permission !== 'default') return;
+  Promise.resolve().then(function () { return notifications.requestPermission(); })
+    .then(function (perm) { notificationsEnabled = perm === 'granted'; })
+    .catch(function () { notificationsEnabled = false; });
 }
 
 function notifyAgentIssue(agentId, issue) {

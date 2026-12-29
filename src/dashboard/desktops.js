@@ -1,7 +1,7 @@
 // ── Desktops (Contexts tab) ───────────────────────────────────────────────────
 // The "Desktops" section (one tile per desktop: click to go, drag its project chip onto another tile to swap, drop a
 // window on an owned tile to move it there (dragdrop.js); Select mode ticks tiles for one batch close; a "+ Add" tile
-// per screen) and the desktop select on each card's meta line. A context's key is its ⌥N and its Desktop N; picking a key another
+// per screen) and the desktop select on each card's meta line. The first nine desktops have ⌥ shortcuts. Picking a desktop another
 // context holds swaps the two. contexts.js passes its DOM helpers and act(); all text goes in through h().
 
 (function (root) {
@@ -17,6 +17,7 @@
       desktops: arr(raw.desktops).filter(function (d) { return d && typeof d.number === 'number'; }).map(function (d) {
         return {
           number: d.number,
+          space: d.space,
           screen: Number(d.screen) || 1,
           screenLabel: typeof d.screenLabel === 'string' ? d.screenLabel : 'Screen',
           showing: d.showing === true,
@@ -37,9 +38,9 @@
     var logic = root.MCContextsLogic;
 
     var api = {
-      setKey: function (contextId, key) { return request('PATCH', '/api/contexts/' + seg(contextId), { key: key }); },
+      setKey: function (contextId, key) { return request('PATCH', '/api/contexts/' + seg(contextId), logic.desktopPatch(key)); },
       show: function (n) { return request('POST', '/api/contexts/desktops/' + n + '/show', {}); },
-      close: function (n) { return request('POST', '/api/contexts/desktops/' + n + '/close', {}); },
+      close: function (n, space) { return request('POST', '/api/contexts/desktops/' + n + '/close', { spaceCheck: space }); },
       add: function (screen) { return request('POST', '/api/contexts/desktops', { screen: screen }); },
     };
 
@@ -63,16 +64,15 @@
 
     // A card's meta line. In desktop mode its "Desktop N · ⌥N" part is a select.
     function cardMeta(c, d) {
-      var meta = h('div', 'ctx-card-meta ctx-status-' + c.status);
+      var meta = h('div', 'ctx-card-meta');
       if (d.desktopMode !== 'desktops' || !d.desktopCount) {
-        meta.textContent = logic.cardMeta(c) + (c.desktopShared ? ' · shared' : '');
+        meta.textContent = c.key ? 'Shortcut ⌥' + c.key : 'No shortcut';
       } else {
         var key = 'desktopKey:' + c.id;
         add(meta, select(key, 'Desktop for ' + c.name, logic.keyOptions(d.contexts, c, d.desktopCount),
-          c.key == null ? '' : String(c.key), !!busy[key], function (v) { setKey(key, c, v ? Number(v) : null, d.desktopCount); }),
-        h('span', null, logic.statusWord(c)));
+          logic.position(c) == null ? '' : String(logic.position(c)), !!busy[key] || !d.windowControl,
+          function (v) { setKey(key, c, v ? Number(v) : null, d.desktopCount); }));
       }
-      if (d.activeContextId === c.id) meta.appendChild(h('i', 'ctx-onscreen', null, { title: 'On screen', 'aria-label': 'On screen', role: 'img' }));
       return meta;
     }
 
@@ -94,16 +94,17 @@
     }
 
     // The owner of a tile as a chip in its context colour. Dragging it onto another tile swaps the two projects.
-    function ownerChip(row, d) {
+    function ownerChip(row, d, control) {
       if (row.shared) return h('span', 'ctx-desk-owner ctx-muted', 'Shared');
       var owner = row.owners[0];
       if (!owner) return h('span', 'ctx-desk-owner ctx-muted', 'Free');
       var ctx = d.contexts.filter(function (c) { return c.id === owner.id; })[0] || { id: owner.id, name: owner.name, key: row.number };
       var chip = h('span', 'ctx-desk-owner ctx-desk-chip', null, {
-        draggable: row.number <= 9 ? 'true' : 'false', title: 'Drag onto another desktop to swap',
+        draggable: control ? 'true' : 'false', title: 'Drag onto another desktop to swap',
       });
       add(chip, deps.dot ? deps.dot(ctx.color) : h('i', 'ctx-dot'), h('span', 'ctx-desk-owner-name', logic.desktopOwnerText(row)));
       chip.addEventListener('dragstart', function (e) {
+        if (!control || selecting) { e.preventDefault(); return; }
         e.stopPropagation();
         swapping = { id: ctx.id, name: ctx.name, key: ctx.key != null ? ctx.key : row.number };
         var dt = e.dataTransfer;
@@ -147,11 +148,11 @@
 
     function pickBox(row, control, onPick) {
       var box = h('input', 'ctx-desktop-pick', null, { type: 'checkbox', 'data-fk': 'desktopPick:' + row.number, 'aria-label': 'Select Desktop ' + row.number });
-      box.checked = !!picked[row.number];
+      box.checked = row.number in picked;
       if (!control || !!row.closeBlocked || !!busy[BATCH]) box.disabled = true;
       if (row.closeBlocked) box.title = row.closeBlocked;
       box.addEventListener('change', function () {
-        if (box.checked) picked[row.number] = true; else delete picked[row.number];
+        if (box.checked) picked[row.number] = row.space; else delete picked[row.number];
         onPick();
       });
       return box;
@@ -172,7 +173,7 @@
         if (selecting) {
           if (box.disabled) return;
           box.checked = !box.checked;
-          if (box.checked) picked[row.number] = true; else delete picked[row.number];
+          if (box.checked) picked[row.number] = row.space; else delete picked[row.number];
           onPick();
           return;
         }
@@ -182,16 +183,18 @@
         if (e && e.stopPropagation) e.stopPropagation();
         goOrPick();
       });
-      var mark = row.showing ? h('span', 'ctx-desk-showing', 'On screen') : h('span', 'ctx-desk-showing');
+      if (row.showing) goBtn.setAttribute('aria-current', 'true');
+      var mark = h('span', 'ctx-desk-showing', null, { 'aria-hidden': 'true' });
       var head = add(h('div', 'ctx-desk-head'), goBtn, mark, box);
-      add(tile, head, ownerChip(row, d), h('span', 'ctx-muted ctx-desk-meta', logic.desktopMeta(row, multiScreen)));
+      add(tile, head, ownerChip(row, d, control), h('span', 'ctx-muted ctx-desk-meta', logic.desktopMeta(row, multiScreen)));
       tile.addEventListener('click', function (e) {
         var t = e && e.target;
         if (t && (t.tagName === 'INPUT' || t.tagName === 'BUTTON')) return;
         goOrPick();
       });
-      swapTargetOn(tile, row, d);
-      if (deps.drag) deps.drag.target(tile, row);
+      if (control) swapTargetOn(tile, row, d);
+      var parked = d.contexts.some(function (c) { return c.status === 'parked' && row.owners.some(function (o) { return o.id === c.id; }); });
+      if (control && deps.drag && !parked) deps.drag.target(tile, row);
       return tile;
     }
 
@@ -201,14 +204,17 @@
 
     // Closes one desktop and waits for the Mac app to report one desktop fewer. The close route only queues the
     // command, so each row is re-read first: a desktop the server now blocks is skipped, like a single close.
-    function closeOne(n, tally) {
+    function closeOne(n, space, tally) {
       return fetchList().then(function (list) {
         var row = list && list.desktops.filter(function (r) { return r.number === n; })[0];
+        if (row && row.space !== space) throw new Error('The desktops changed. Select them again.');
         if (!row || row.closeBlocked) { tally.skipped++; return null; }
         var before = list.desktops.length;
-        return api.close(n).then(function () {
+        return api.close(n, space).then(function () {
           return logic.pollUntil(function () {
-            return fetchList().then(function (l) { return !!l && l.desktops.length < before; });
+            return fetchList().then(function (l) {
+              return !!l && l.desktops.length < before && (space == null || !l.desktops.some(function (r) { return r.space === space; }));
+            });
           }, 500, 20000);
         }).then(function (gone) {
           if (!gone) throw new Error('Desktop ' + n + ' did not close in time');
@@ -219,10 +225,10 @@
       });
     }
 
-    function runBatch(plan) {
+    function runBatch(plan, spaces) {
       var tally = { closed: 0, skipped: plan.skipped.length };
       return plan.close.reduce(function (p, n) {
-        return p.then(function () { return closeOne(n, tally); });
+        return p.then(function () { return closeOne(n, spaces[n], tally); });
       }, Promise.resolve()).then(function () {
         picked = {};
         return { notice: logic.closeBatchDoneText(tally.closed, tally.skipped) };
@@ -237,7 +243,8 @@
       var go = button('', '', BATCH, function () {
         var plan = logic.closePlan(list.desktops, pickedNumbers());
         if (!plan.close.length || !root.confirm(logic.closeBatchConfirm(plan))) return;
-        act(BATCH, function () { return runBatch(plan).then(function (res) { selecting = false; return res; }); });
+        var spaces = Object.assign({}, picked);
+        act(BATCH, function () { return runBatch(plan, spaces).then(function (res) { selecting = false; return res; }); });
       });
       function update() {
         var plan = logic.closePlan(list.desktops, pickedNumbers());
@@ -265,7 +272,7 @@
     // close says why on hover, since its box is the only other place that reason lives.
     function markSelecting(built) {
       built.forEach(function (b) {
-        b.box.checked = !!picked[Number(b.box.getAttribute('data-fk').split(':')[1])];
+        b.box.checked = Number(b.box.getAttribute('data-fk').split(':')[1]) in picked;
         b.tile.title = selecting && b.blocked ? b.blocked : '';
       });
     }
@@ -274,24 +281,25 @@
       var list = d.desktopList;
       if (!list || !list.desktops.length) return null;
       pickedNumbers().forEach(function (n) {
-        if (!list.desktops.some(function (r) { return r.number === n; })) delete picked[n];
+        if (!list.desktops.some(function (r) { return r.number === n && r.space === picked[n]; })) delete picked[n];
       });
       var closable = list.desktops.some(function (r) { return !r.closeBlocked; });
       if (!closable) { selecting = false; picked = {}; }
       var box = h('div', 'ctx-foot ctx-layouts ctx-desktops' + (selecting ? ' selecting' : ''));
       var head = h('div', 'ctx-toggle');
       head.appendChild(h('span', 'ctx-toggle-name', 'Desktops'));
-      head.appendChild(h('span', 'ctx-muted ctx-desk-hint', selecting
-        ? 'Click desktops to tick them'
-        : 'Click to go \u00B7 drag a project onto another desktop to swap \u00B7 drop a window to move it'));
+      var hint = h('span', 'ctx-muted ctx-desk-hint', 'Drag a project to swap desktops or drop a window to move it.');
+      head.appendChild(hint);
       if (closable) {
-        head.appendChild(button(selecting ? 'Done' : 'Select', '', 'desktopSelect', function () {
+        var toggle = button(selecting ? 'Cancel' : 'Close desktops…', 'link', 'desktopSelect', function () {
           selecting = !selecting;
+          toggle.textContent = selecting ? 'Cancel' : 'Close desktops…';
           if (!selecting) picked = {};
           if (selecting) box.classList.add('selecting'); else box.classList.remove('selecting');
           markSelecting(built);
           bar.update();
-        }, !control, 'Pick desktops to close several at once'));
+        }, !control || !!busy[BATCH], 'Pick desktops to close several at once');
+        head.appendChild(toggle);
       }
       box.appendChild(head);
       var bar = batchBar(list, control);

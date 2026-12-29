@@ -5,7 +5,7 @@ const require = createRequire(import.meta.url);
 type Editor = { renaming: string | null; newTopicFor: string | null };
 type Gate = { start: () => number; accept: (seq: number) => boolean; pushed: () => void };
 const logic = require('../../src/dashboard/contexts-logic.js') as {
-  editorAfter: (actionKey: string, editor: Editor) => Editor;
+  editorAfter: (actionKey: string, editor: Editor, failed?: boolean) => Editor;
   replyGate: () => Gate;
 };
 
@@ -20,6 +20,13 @@ describe('dashboard editors after an action', () => {
     expect(logic.editorAfter('sort', { renaming: 'ctx:c1', newTopicFor: null })).toEqual({ renaming: 'ctx:c1', newTopicFor: null });
     expect(logic.editorAfter('renameContext:c2', { renaming: 'ctx:c1', newTopicFor: 'w9' })).toEqual({ renaming: 'ctx:c1', newTopicFor: 'w9' });
     expect(logic.editorAfter('assign:w1', { renaming: 'w1', newTopicFor: null })).toEqual({ renaming: 'w1', newTopicFor: null });
+  });
+
+  it('a_failed_rename_keeps_the_editor_open_for_a_retry', () => {
+    const context = { renaming: 'ctx:c1', newTopicFor: null };
+    const window = { renaming: 'w1', newTopicFor: null };
+    expect(logic.editorAfter('renameContext:c1', context, true)).toEqual(context);
+    expect(logic.editorAfter('name:w1', window, true)).toEqual(window);
   });
 });
 

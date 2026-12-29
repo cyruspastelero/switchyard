@@ -47,6 +47,7 @@ function getEventDetail(evt) {
   if (input.query) return input.query;
   // Skill
   if (input.skill) return input.skill;
+  if (input.message) return input.message;
   return '';
 }
 
@@ -61,6 +62,11 @@ function getExpandedDetail(evt) {
       if (input.file_path) parts.push('File: ' + input.file_path);
       if (input.command) parts.push('Cmd: ' + input.command);
       if (input.pattern) parts.push('Pattern: ' + input.pattern);
+      if (input.message) parts.push(input.message);
+      if (input.url) parts.push(input.url);
+      if (input.description) parts.push(input.description);
+      if (input.query) parts.push(input.query);
+      if (input.prompt) parts.push(input.prompt);
       if (input.added_lines != null || input.removed_lines != null) {
         parts.push('Lines: +' + (Number(input.added_lines) || 0) + ' / -' + (Number(input.removed_lines) || 0));
       }
@@ -92,16 +98,21 @@ function buildTimelineRowEl(evt) {
   var color = getAgentColor(agentLabel);
   var toolName = evt.tool_name || evt.event_type || '';
   var detail = getEventDetail(evt);
+  var phase = { pretooluse: 'Started', posttooluse: 'Finished', posttoolusefailure: 'Failed', permissionrequest: 'Approval' }[toolPhase(evt)];
+  var expanded = getExpandedDetail(evt);
 
   var timeEl = createEl('span', { className: 'timeline-time', textContent: formatTime(evt.timestamp) });
   var agentEl = createEl('span', { className: 'timeline-agent', style: 'color:' + color, textContent: agentLabelFor(agentLabel), title: agentLabel });
   var toolEl = createEl('span', { className: 'timeline-tool', textContent: toolName });
   var detailEl = createEl('span', { className: 'timeline-detail', textContent: detail });
 
-  var row = createEl('div', { className: 'timeline-row' }, [timeEl, agentEl, toolEl, detailEl]);
+  var cells = [timeEl, agentEl, toolEl];
+  if (typeof phase === 'string') cells.push(createEl('span', { className: 'timeline-phase phase-' + phase.toLowerCase(), textContent: phase }));
+  cells.push(detailEl);
+  var row = createEl('div', { className: 'timeline-row' }, cells);
 
-  // Expandable: click, Enter or Space shows the full input/output
-  if (evt.tool_input || evt.tool_output) {
+  // Click, Enter or Space shows the saved summary.
+  if (expanded) {
     row.style.cursor = 'pointer';
     row.tabIndex = 0;
     row.setAttribute('role', 'button');
@@ -114,14 +125,11 @@ function buildTimelineRowEl(evt) {
         row.setAttribute('aria-expanded', 'false');
         return;
       }
-      var expanded = getExpandedDetail(evt);
-      if (expanded) {
-        var expandEl = createEl('pre', { className: 'timeline-expanded', textContent: expanded });
-        row.appendChild(expandEl);
-        row.classList.add('expanded');
-        row.setAttribute('aria-expanded', 'true');
-        row.scrollIntoView({ block: 'nearest' });
-      }
+      var expandEl = createEl('pre', { className: 'timeline-expanded', textContent: expanded });
+      row.appendChild(expandEl);
+      row.classList.add('expanded');
+      row.setAttribute('aria-expanded', 'true');
+      row.scrollIntoView({ block: 'nearest' });
     };
     row.addEventListener('click', toggle);
     row.addEventListener('keydown', function (e) {
@@ -143,39 +151,62 @@ function emptyState(title, hint) {
   return el;
 }
 
+var timelineRequest = 0;
+
 function renderTimeline() {
-  $timelineBadge.textContent = eventCount;
+  var request = ++timelineRequest;
   clearElement($timelineList);
-
-  if (state.events.length === 0) {
-    $timelineList.appendChild(emptyState('No activity yet', 'Every tool call an agent makes is listed here as it happens.'));
-    return;
-  }
-
-  var count = 0;
   state.events.forEach(function (evt) {
     var row = buildTimelineRowEl(evt);
-    if (row) { $timelineList.appendChild(row); count++; }
+    if (row) $timelineList.appendChild(row);
   });
-
-  if (count === 0) {
-    $timelineList.appendChild(createEl('div', { className: 'empty-state', textContent: 'No events match filter' }));
+  $timelineBadge.textContent = $timelineList.childElementCount;
+  if (!$timelineList.childElementCount) {
+    $timelineList.appendChild(state.timelineFilter
+      ? createEl('div', { className: 'empty-state', textContent: 'No events for this agent yet' })
+      : emptyState('No activity yet', 'Tool calls appear here as they happen.'));
   }
-
   scrollTimelineToBottom();
+  if (state.timelineFilter) return loadAgentHistory(state.timelineFilter, request);
+}
+
+// The socket starts with the latest 50 events across all agents. A quieter agent can be missing entirely.
+// Prepend earlier history without replacing live rows, so expanded details and focus stay in place.
+function loadAgentHistory(id, request) {
+  return fetch('/api/events?limit=100&agent_id=' + encodeURIComponent(id))
+    .then(function (response) {
+      if (!response.ok) throw new Error('History unavailable');
+      return response.json();
+    }).then(function (events) {
+      if (request !== timelineRequest || id !== state.timelineFilter) return;
+      var room = TIMELINE_LIMIT - $timelineList.childElementCount;
+      if (room < 1) return;
+      var first = state.events.find(function (evt) { return evt.agent_id === id; });
+      var older = events.filter(function (evt) {
+        return evt.agent_id === id && (!first || evt.id < first.id);
+      }).slice(0, room).reverse();
+      if (!older.length) return;
+      var empty = $timelineList.querySelector('.empty-state');
+      if (empty) empty.remove();
+      var distance = $timelineList.scrollHeight - $timelineList.scrollTop;
+      $timelineList.prepend.apply($timelineList, older.map(buildTimelineRowEl));
+      $timelineList.scrollTop = $timelineList.scrollHeight - distance;
+      $timelineBadge.textContent = $timelineList.childElementCount;
+    }).catch(function () {
+      if (request === timelineRequest) showToast('Could not load earlier events. Showing live activity.');
+    });
 }
 
 function renderTimelineAppend(evt) {
-  $timelineBadge.textContent = eventCount;
-
   var row = buildTimelineRowEl(evt);
   if (!row) return;
-
+  var follow = $timelineList.scrollHeight - $timelineList.clientHeight - $timelineList.scrollTop < 24;
   var empty = $timelineList.querySelector('.empty-state');
   if (empty) empty.remove();
-
   $timelineList.appendChild(row);
-  scrollTimelineToBottom();
+  if ($timelineList.childElementCount > TIMELINE_LIMIT) $timelineList.firstElementChild.remove();
+  $timelineBadge.textContent = $timelineList.childElementCount;
+  if (follow) scrollTimelineToBottom();
 }
 
 function scrollTimelineToBottom() {
@@ -194,10 +225,12 @@ function setTimelineFilter(agentId) {
     // Clearing filter also deselects the agent and resets usage to global
     state.selectedAgentId = null;
     $timelineFilter.classList.add('hidden');
-    $commandTarget.textContent = 'to: (select agent)';
+    $commandTarget.textContent = 'No agent selected';
+    updateSendButton();
     $commandInput.disabled = true;
     $commandInput.placeholder = 'Select an agent first';
     renderAgents();
+    renderMissions();
     fetchUsage();
   }
   renderTimeline();
@@ -245,23 +278,36 @@ if ($periodTabs) {
 }
 
 var tokenData = null;
+var usageRequest = 0;
+
+function usageJson(response) {
+  if (!response.ok) throw new Error('Could not load usage (' + response.status + ').');
+  return response.json();
+}
 
 function fetchUsage() {
-  var usageUrl = '/api/usage?hours=' + usagePeriodHours;
-  if (state.selectedAgentId) {
-    usageUrl += '&agent=' + encodeURIComponent(state.selectedAgentId);
-  }
-  var tokenUrl = '/api/tokens?hours=' + usagePeriodHours;
+  var request = ++usageRequest;
+  var agent = state.selectedAgentId;
+  var url = '/api/usage?hours=' + usagePeriodHours;
+  if (agent) url += '&agent=' + encodeURIComponent(agent);
 
-  // Fetch both in parallel
-  Promise.all([
-    fetch(usageUrl).then(function (r) { return r.json(); }),
-    fetch(tokenUrl).then(function (r) { return r.json(); }).catch(function () { return null; }),
+  // Transcript totals cover all sessions. An individual agent only has call estimates.
+  return Promise.all([
+    fetch(url).then(usageJson),
+    agent ? null : fetch('/api/tokens?hours=' + usagePeriodHours).then(usageJson).catch(function () { return null; }),
   ]).then(function (results) {
+    if (request !== usageRequest) return;
     usageData = results[0];
     tokenData = results[1];
     renderUsage();
-  }).catch(function () {});
+  }).catch(function () {
+    if (request !== usageRequest) return;
+    usageData = tokenData = null;
+    $usageBadge.textContent = '—';
+    if ($mobUsageCount) $mobUsageCount.textContent = '—';
+    clearElement($usageList);
+    $usageList.appendChild(emptyState('Usage unavailable', 'Check the connection or choose another period to retry.'));
+  });
 }
 
 function formatCost(amount) {
@@ -280,7 +326,7 @@ function renderUsage() {
   if (!usageData && !tokenData) return;
 
   // Prefer token data (real) over usage data (estimates)
-  var hasTokens = tokenData && tokenData.totalCost > 0;
+  var hasTokens = tokenData && tokenData.totalTokens > 0;
   var periodLabel = usageData && usageData.period === 'all' ? 'All Time' : (usageData ? usageData.period.toUpperCase() : '24H');
 
   var badgeText = hasTokens ? formatCost(tokenData.totalCost) : (usageData ? String(usageData.totalToolCalls) : '0');

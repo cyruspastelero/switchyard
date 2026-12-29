@@ -45,7 +45,21 @@
 
   function doneText(moved, toName) { return 'Moved ' + plural(moved, 'tab') + ' to ' + toName; }
 
-  var logic = { groups: groups, where: where, moveAllLabel: moveAllLabel, doneText: doneText };
+  async function moveAll(ids, toName, accept, wait) {
+    var moved = 0;
+    try {
+      for (var id of ids) {
+        await accept(id);
+        if (!await wait(id)) throw new Error('Could not confirm the tab move. Check Chrome before trying again.');
+        moved++;
+      }
+      return { notice: doneText(moved, toName) };
+    } catch (err) {
+      throw new Error((moved ? doneText(moved, toName) + '. ' : '') + (err.message || 'That did not work.'));
+    }
+  }
+
+  var logic = { moveAll: moveAll, groups: groups, where: where, moveAllLabel: moveAllLabel, doneText: doneText };
   if (typeof module === 'object' && module.exports) { module.exports = logic; return; }
 
   function host(url) {
@@ -59,29 +73,14 @@
 
     function accept(id) { return request('POST', '/api/contexts/suggestions/' + encodeURIComponent(id) + '/accept', {}); }
 
-    function stillThere(id) {
-      return request('GET', '/api/contexts').then(function (raw) {
-        return Array.isArray(raw && raw.suggestions) && raw.suggestions.some(function (s) { return s && String(s.id) === id; });
-      });
-    }
-
-    // One accept at a time. Accept only queues the move, so wait until the suggestion is gone (the tab opened in
-    // the target and closed here) before the next, so later moves find the target's window instead of opening more.
-    function moveAll(ids, toName) {
-      var moved = 0;
-      return ids.reduce(function (p, id, i) {
-        return p.then(function () {
-          return accept(id).then(function () {
-            moved++;
-            if (i === ids.length - 1) return null;
-            return shared.pollUntil(function () { return stillThere(id).then(function (on) { return !on; }); }, 500, 15000);
-          });
+    // An accept only queues the move. Wait for the source to clear before opening the next tab.
+    function waitForMove(id) {
+      return shared.pollUntil(function () {
+        return request('GET', '/api/contexts').then(function (raw) {
+          if (!raw || !raw.windowControl || !Array.isArray(raw.suggestions)) throw new Error('Lost contact with the Mac app. Check Chrome.');
+          return !raw.suggestions.some(function (s) { return s && String(s.id) === id; });
         });
-      }, Promise.resolve()).then(function () {
-        return { notice: doneText(moved, toName) };
-      }, function (err) {
-        throw new Error((moved ? doneText(moved, toName) + '. ' : '') + (err.message || 'That did not work.'));
-      });
+      }, 500, 15000);
     }
 
     function row(r, g, control, tip) {
@@ -93,7 +92,7 @@
         h('span', 'ctx-muted', ' · ' + where(r) + ' · belongs with '),
         h('b', null, g.toName));
       add(line, text, button(busy[key] ? 'Moving…' : 'Move to ' + g.toName, '', 'move:' + r.ids[0], function () {
-        act(key, function () { return moveAll(r.ids, g.toName); });
+        act(key, function () { return moveAll(r.ids, g.toName, accept, waitForMove); });
       }, !control || !!busy[key], tip));
       return line;
     }
@@ -109,7 +108,7 @@
           var head = h('div', 'ctx-suggest-row ctx-suggest-group');
           add(head, h('span', 'ctx-suggest-text ctx-muted', plural(g.count, 'tab') + ' belong with ' + g.toName),
             button(busy[key] ? 'Moving…' : label, '', key, function () {
-              act(key, function () { return moveAll(ids, g.toName); });
+              act(key, function () { return moveAll(ids, g.toName, accept, waitForMove); });
             }, !control || !!busy[key], tip));
           box.appendChild(head);
         }

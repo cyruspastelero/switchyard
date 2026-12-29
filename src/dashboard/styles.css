@@ -5,31 +5,26 @@
   padding: 0;
 }
 
-/* ── Palantir Gotham Color System ─────────────────────── */
-/* True Palantir: near-black, neutral grays, no blue tint */
+/* Shared dashboard palette */
 :root {
-  /* Surfaces step up from the canvas (Linear-style ladder: void, carbon, obsidian, graphite); edges are hairlines. */
-  --bg-base: #08090a;
-  --bg-primary: #0b0c0d;
-  --bg-panel: #0f1011;
-  --bg-panel-alt: #161718;
-  --bg-hover: #1b1c1f;
-  --bg-active: #23252a;
-  --bg-focus: rgba(255, 255, 255, 0.03);
-  --bg-chip: rgba(255, 255, 255, 0.05);
-  --border: #1f2125;
-  --border-bright: #2e3035;
-  --border-focus: #62666d;
+  --bg-base: #0e1013;
+  --bg-primary: #111316;
+  --bg-panel: #191c20;
+  --bg-panel-alt: #202329;
+  --bg-hover: #272b31;
+  --bg-active: #30353d;
+  --bg-focus: rgba(255, 255, 255, 0.04);
+  --bg-chip: rgba(255, 255, 255, 0.06);
+  --border: #2d3138;
+  --border-bright: #41464e;
+  --border-focus: #6b717d;
 
-  --text-primary: #d0d6e0;
-  --text-bright: #f7f8f8;
-  /* Contrast on --bg-base / --bg-panel (WCAG AA small text needs 4.5:1):
-     secondary ~8.6 / 8.3, muted ~6.1 / 5.9. Do not lower without re-measuring. */
-  --text-secondary: #a8aeb8;
-  --text-muted: #8a8f98;
-  /* The one chromatic signal: what is on screen now, and the main action. Never decoration. */
-  --signal: #f2994a;
-  --signal-dim: rgba(242, 153, 74, 0.16);
+  --text-primary: #e1e4e9;
+  --text-bright: #f6f7f9;
+  --text-secondary: #bec4cf;
+  --text-muted: #a0a7b3;
+  --signal: #ffac5e;
+  --signal-dim: rgba(255, 172, 94, 0.12);
 
   --accent: #c8c8cc;
   --accent-dim: #7a7a80;
@@ -46,24 +41,24 @@
   --glow-danger: rgba(239, 68, 68, 0.15);
 
   --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, 'Fira Code', 'Cascadia Code', monospace;
-  --font-sans: -apple-system, 'Helvetica Neue', 'Arial', sans-serif;
-  --font-size-xs: 10px;
-  --font-size-sm: 11px;
-  --font-size-base: 12px;
-  --font-size-md: 13px;
-  --font-size-lg: 14px;
+  --font-sans: -apple-system, BlinkMacSystemFont, system-ui, 'Helvetica Neue', 'Arial', sans-serif;
+  --font-size-xs: 12px;
+  --font-size-sm: 13px;
+  --font-size-base: 14px;
+  --font-size-md: 15px;
+  --font-size-lg: 16px;
 
   --radius: 0px;
   --radius-card: 0px;
   --radius-chip: 0px;
 
   /* Layout chrome heights, shared by every view's height calc */
-  --header-h: 44px;
+  --header-h: 60px;
   --tabs-h: 58px;
 
   /* Dark-only UI: native controls (checkboxes, selects, scrollbars) render dark too. */
   color-scheme: dark;
-  accent-color: var(--accent);
+  accent-color: var(--signal);
 }
 
 /* ── Base ──────────────────────────────────────────────── */
@@ -71,7 +66,7 @@ html, body {
   height: 100%;
   background: var(--bg-base);
   color: var(--text-primary);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: var(--font-size-base);
   line-height: 1.5;
   overflow: hidden;
@@ -79,20 +74,8 @@ html, body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* ── Scanline overlay (subtle CRT feel) ───────────────── */
-#scanlines {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 9999;
-  background: repeating-linear-gradient(
-    0deg,
-    transparent,
-    transparent 2px,
-    rgba(0, 0, 0, 0.03) 2px,
-    rgba(0, 0, 0, 0.03) 4px
-  );
-}
+button, input, select, textarea { font: inherit; }
+[hidden] { display: none !important; }
 
 /* ── Header ────────────────────────────────────────────── */
 #header {
@@ -100,7 +83,7 @@ html, body {
   align-items: center;
   justify-content: space-between;
   height: var(--header-h);
-  padding: 0 16px;
+  padding: 0 clamp(14px, 2vw, 32px);
   background: var(--bg-primary);
   border-bottom: 1px solid var(--border);
   user-select: none;
@@ -116,17 +99,12 @@ html, body {
   gap: 10px;
 }
 
-.logo-icon {
-  color: var(--text-secondary);
-  font-size: 14px;
-}
-
+.logo-icon { flex: none; }
 .logo {
-  font-family: var(--font-sans);
-  font-size: 15px;
-  font-weight: 400;
-  letter-spacing: 2px;
-  color: var(--text-secondary);
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.45px;
+  color: var(--text-bright);
   white-space: nowrap;
 }
 
@@ -142,8 +120,6 @@ html, body {
 .stat {
   font-size: var(--font-size-xs);
   color: var(--text-secondary);
-  letter-spacing: 1px;
-  text-transform: uppercase;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -164,7 +140,7 @@ html, body {
   display: flex;
   align-items: center;
   flex-shrink: 0;
-  gap: 16px;
+  gap: 14px;
 }
 
 .kbd-hint {
@@ -189,13 +165,14 @@ html, body {
   align-items: center;
   gap: 6px;
   font-size: var(--font-size-xs);
-  text-transform: uppercase;
-  letter-spacing: 1px;
+  letter-spacing: 0;
+  font-weight: 550;
 }
 
 .conn-dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
   display: inline-block;
 }
 
@@ -215,10 +192,10 @@ html, body {
   color: var(--danger);
 }
 
-/* ── Main grid — 2-column Palantir layout ─────────────── */
+/* ── Activity grid ─────────────── */
 #main-grid {
   display: grid;
-  grid-template-columns: minmax(220px, 320px) 1fr;
+  grid-template-columns: clamp(280px, 26vw, 368px) minmax(0, 1fr);
   height: calc(100vh - var(--header-h));
 }
 
@@ -294,7 +271,7 @@ html, body {
   padding: 6px 12px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
-  min-height: 30px;
+  min-height: 42px;
   flex-shrink: 0;
   gap: 8px;
   cursor: pointer;
@@ -330,6 +307,7 @@ html, body {
 
 .panel.collapsed {
   flex: 0 0 auto !important;
+  min-height: 0 !important;
 }
 
 .panel.collapsed .panel-header {
@@ -338,17 +316,20 @@ html, body {
 
 
 .panel-title {
-  font-family: var(--font-sans);
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-  letter-spacing: 2px;
-  text-transform: uppercase;
-  color: var(--text-secondary);
+  font: 600 14px/1.4 var(--font-sans);
+  color: var(--text-primary);
   white-space: nowrap;
+  border: none;
+  background: none;
 }
-
+button.panel-title { cursor: pointer; }
+#agents-panel .panel-header { flex-wrap: wrap; gap: 6px; }
+#agents-panel .agent-filters { order: 3; flex-basis: 100%; }
+#agents-panel .agent-clear-btn { margin-left: auto; }
 
 .panel-badge {
+  border-radius: var(--radius);
+  font-variant-numeric: tabular-nums;
   font-size: var(--font-size-xs);
   color: var(--text-muted);
   background: rgba(255, 255, 255, 0.04);
@@ -394,7 +375,7 @@ html, body {
 .agent-row {
   display: flex;
   flex-direction: column;
-  padding: 7px 12px;
+  padding: 11px 14px;
   border-bottom: 1px solid var(--border);
   cursor: pointer;
   transition: background 60ms;
@@ -404,19 +385,14 @@ html, body {
   background: var(--bg-hover);
 }
 
-.agent-row.focused {
+.agent-row:focus-within {
   background: var(--bg-hover);
   box-shadow: inset 2px 0 0 var(--text-secondary);
 }
 
-.agent-row.selected {
-  background: var(--bg-focus);
-  box-shadow: inset 2px 0 0 var(--text-muted);
-}
-
-.agent-row.focused.selected {
-  box-shadow: inset 2px 0 0 var(--text-secondary);
-  background: var(--bg-hover);
+#agents-list .agent-row.selected {
+  background: var(--signal-dim);
+  box-shadow: inset 3px 0 0 var(--signal);
 }
 
 .agent-row-top {
@@ -552,7 +528,7 @@ html, body {
   background: var(--bg-hover);
 }
 
-.mission-row.focused {
+.mission-row:focus-within {
   background: var(--bg-hover);
   box-shadow: inset 2px 0 0 var(--text-secondary);
 }

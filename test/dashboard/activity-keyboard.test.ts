@@ -15,34 +15,66 @@ function fn(source: string, name: string): string {
   return source.slice(start, source.indexOf('\n}\n', start) + 2);
 }
 
-type Key = { key: string; tag?: string; view?: 'contexts' | 'overview'; shiftKey?: boolean };
+type Key = { key: string; tag?: string; id?: string; view?: 'contexts' | 'overview'; shiftKey?: boolean; dialog?: 'help' | 'security' | 'native' };
 
 /** Runs app.js's document keydown listener for one key press and records what it did. */
-function press({ key, tag = 'BODY', view = 'overview', shiftKey = false }: Key) {
+function press({ key, tag = 'BODY', id, view = 'overview', shiftKey = false, dialog }: Key) {
   const start = app.indexOf("document.addEventListener('keydown', function (e) {");
   const source = app.slice(start, app.indexOf('\n});\n', start) + 4);
   let handler: (e: unknown) => void = () => { throw new Error('no keydown listener'); };
-  const did = { prevented: false, cycled: [] as number[], selected: false, rows: [] as number[] };
+  const did = { prevented: false, cycled: [] as number[], selected: false, rows: [] as number[], help: false, security: false, cleared: false };
   runInNewContext(source, {
     document: {
       addEventListener: (_: string, h: (e: unknown) => void) => { handler = h; },
+      querySelector: (selector: string) => selector === 'dialog[open]' && dialog === 'native',
       body: { classList: { contains: (c: string) => c === `view-${view}` } },
     },
     $commandInput: { tagName: 'INPUT' },
-    $kbdHelp: { classList: { contains: () => true } },
-    state: { timelineFilter: null, selectedAgentId: null },
+    $kbdHelp: { classList: { contains: () => dialog !== 'help' } },
+    $securityOverlay: { classList: { contains: () => dialog !== 'security' } },
+    $securityBtn: { click: () => { did.security = true; } },
+    state: { timelineFilter: 'agent', selectedAgentId: 'agent' },
     sendInstruction: () => {},
     cyclePanels: (d: number) => { did.cycled.push(d); },
     navigateRows: (d: number) => { did.rows.push(d); },
     selectFocusedRow: () => { did.selected = true; },
-    toggleHelp: () => {},
-    setTimelineFilter: () => {},
+    toggleHelp: () => { did.help = true; },
+    setTimelineFilter: () => { did.cleared = true; },
   });
-  handler({ key, shiftKey, target: { tagName: tag }, preventDefault: () => { did.prevented = true; } });
+  handler({ key, shiftKey, target: { tagName: tag, id }, preventDefault: () => { did.prevented = true; } });
   return did;
 }
 
 describe('Activity keyboard', () => {
+  it('scrolling_usage_or_timeline_keeps_focus_in_the_panel', () => {
+    for (const id of ['usage-list', 'timeline-list']) {
+      for (const key of ['ArrowUp', 'ArrowDown']) {
+        const result = press({ key, tag: 'DIV', id });
+        expect(result.prevented).toBe(false);
+        expect(result.rows).toEqual([]);
+      }
+      expect(press({ key: 'j', tag: 'DIV', id }).rows).toEqual([1]);
+      expect(indexHtml).toMatch(new RegExp('id="' + id + '"[^>]*tabindex="0"'));
+    }
+  });
+
+  it('security_shortcut_is_available_in_both_views_and_leaves_text_fields_alone', () => {
+    expect(press({ key: 's' }).security).toBe(true);
+    expect(press({ key: 's', view: 'contexts' }).security).toBe(true);
+    expect(press({ key: 's', tag: 'INPUT' }).security).toBe(false);
+  });
+
+  it('dismissing_a_dialog_never_clears_the_agent_or_controls_the_board_under_it', () => {
+    for (const dialog of ['help', 'native', 'security'] as const) {
+      expect(press({ key: 'Escape', dialog }).cleared).toBe(false);
+      expect(press({ key: 'j', dialog }).rows).toEqual([]);
+      expect(press({ key: ']', dialog }).cycled).toEqual([]);
+    }
+    expect(press({ key: 'Escape', dialog: 'help' }).help).toBe(true);
+    expect(press({ key: 'Escape', view: 'contexts' }).cleared).toBe(false);
+    expect(press({ key: 'Escape' }).cleared).toBe(true);
+  });
+
   it('tab_in_the_activity_view_is_left_to_the_browser', () => {
     const did = press({ key: 'Tab' });
     expect(did.prevented).toBe(false);
@@ -87,7 +119,7 @@ class El {
 function timelineRow(evt: unknown, agents: unknown[]) {
   const source = [
     fn(activity, 'isMainAgentId'), fn(activity, 'agentDisplayName'), fn(activity, 'agentLabelFor'),
-    fn(usage, 'getEventDetail'), fn(usage, 'getExpandedDetail'), fn(usage, 'buildTimelineRowEl'),
+    fn(read('core.js'), 'toolPhase'), fn(usage, 'getEventDetail'), fn(usage, 'getExpandedDetail'), fn(usage, 'buildTimelineRowEl'),
     'buildTimelineRowEl(evt)',
   ].join('\n');
   const createEl = (tag: string, attrs: Record<string, unknown> = {}, kids: El[] = []) => {
@@ -119,6 +151,21 @@ describe('timeline rows', () => {
     expect(prevented).toBe(true);
     expect(row.attrs['aria-expanded']).toBe('true');
     expect(row.children.some((c) => c.className === 'timeline-expanded')).toBe(true);
+  });
+
+  it('distinguishes_attempts_completions_and_failures_in_the_timeline', () => {
+    const cells = (event_type: string) => timelineRow({ ...evt, event_type }, agents).children.map((c) => c.textContent).join(' ');
+    expect(cells('PreToolUse')).toMatch(/started/i);
+    expect(cells('PostToolUse')).toMatch(/finished/i);
+    expect(cells('PostToolUseFailure')).toMatch(/failed/i);
+  });
+
+  it('an_unknown_event_type_does_not_break_the_timeline', () => {
+    expect(timelineRow({ ...evt, event_type: 'constructor' }, agents).children[2].textContent).toBe('Bash');
+  });
+
+  it('rows_without_a_saved_detail_do_not_offer_an_empty_expander', () => {
+    expect(timelineRow({ ...evt, tool_input: {} }, agents).attrs.role).toBe(undefined);
   });
 
   it('the_agent_column_shows_the_agent_name_with_the_raw_id_as_title', () => {

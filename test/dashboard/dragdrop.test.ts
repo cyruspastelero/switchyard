@@ -6,13 +6,12 @@ type Owner = { id: string; name: string };
 type Row = { number: number; shared: boolean; owners: Owner[] };
 type Spec = Row | { kind: 'card'; id: string; name: string } | { kind: 'unsorted' };
 type Target = { ok: boolean; owner: Owner | null; name: string; reason: string };
-type Req = { path: string; body: Record<string, string> };
+type Req = { path: string; body: Record<string, unknown> };
 const logic = require('../../src/dashboard/dragdrop.js') as {
   dropTarget: (spec: Spec, fromContextId: string | null) => Target;
   dropRequest: (windowKey: string, target: Target) => Req;
-  undoRequest: (windowKey: string, fromContextId: string | null) => Req;
+  undoRequest: (undoId: string) => Req;
   targetNote: (target: Target) => string;
-  undoPlan: (fromContextId: string | null) => { action: 'assign' | 'unassign'; contextId?: string };
   dropText: (result: { moving: boolean; desktop: number | null } | null, ownerName: string) => string;
   undoText: (fromName: string | null) => string;
 };
@@ -43,11 +42,6 @@ describe('dropping a window on a desktop row', () => {
     const t = logic.dropTarget(row(2, [aral]), 'a');
     expect(t.ok).toBe(false);
     expect(t.reason).toMatch(/already/i);
-  });
-
-  it('undo_assigns_back_to_the_old_context_or_unassigns_an_unsorted_window', () => {
-    expect(logic.undoPlan('b')).toEqual({ action: 'assign', contextId: 'b' });
-    expect(logic.undoPlan(null)).toEqual({ action: 'unassign' });
   });
 
   it('says_where_the_window_went_and_where_undo_put_it', () => {
@@ -88,16 +82,15 @@ describe('dropping a window on a context card or on Unsorted', () => {
 
   it('a_card_or_desktop_drop_assigns_and_an_unsorted_drop_unassigns', () => {
     expect(logic.dropRequest('w1', logic.dropTarget(card(aral), null)))
-      .toEqual({ path: '/api/contexts/assign', body: { windowKey: 'w1', contextId: 'a' } });
+      .toEqual({ path: '/api/contexts/move', body: { windowKeys: ['w1'], contextId: 'a' } });
     expect(logic.dropRequest('w1', logic.dropTarget(row(2, [aral]), null)))
-      .toEqual({ path: '/api/contexts/assign', body: { windowKey: 'w1', contextId: 'a' } });
+      .toEqual({ path: '/api/contexts/move', body: { windowKeys: ['w1'], contextId: 'a' } });
     expect(logic.dropRequest('w1', logic.dropTarget({ kind: 'unsorted' }, 'a')))
-      .toEqual({ path: '/api/contexts/unassign', body: { windowKey: 'w1' } });
+      .toEqual({ path: '/api/contexts/move', body: { windowKeys: ['w1'], contextId: null } });
   });
 
-  it('undo_puts_the_window_back_where_it_came_from', () => {
-    expect(logic.undoRequest('w1', 'b')).toEqual({ path: '/api/contexts/assign', body: { windowKey: 'w1', contextId: 'b' } });
-    expect(logic.undoRequest('w1', null)).toEqual({ path: '/api/contexts/unassign', body: { windowKey: 'w1' } });
+  it('undo_restores_the_original_location_from_the_receipt', () => {
+    expect(logic.undoRequest('receipt')).toEqual({ path: '/api/contexts/move/undo', body: { undoId: 'receipt' } });
   });
 
   it('an_open_target_invites_the_drop_by_name', () => {

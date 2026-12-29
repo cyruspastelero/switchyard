@@ -14,126 +14,69 @@
   <link rel="apple-touch-icon" href="/icon.png">
   <style>
     body {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      height: 100vh;
+      display: grid;
+      place-items: center;
+      height: auto;
+      min-height: 100dvh;
+      padding: 20px;
+      overflow-y: auto;
       background: var(--bg-base);
     }
     .login-box {
+      width: min(390px, 100%);
+      padding: clamp(20px, 5vw, 32px);
       background: var(--bg-panel);
       border: 1px solid var(--border);
-      padding: 32px 24px;
-      width: 340px;
-      max-width: 92vw;
+      border-radius: var(--radius-card);
       text-align: center;
     }
-    @media (max-width: 640px) {
-      .login-box { padding: 24px 16px; }
-      .login-input { font-size: 20px; letter-spacing: 6px; padding: 14px; }
-      .login-btn { padding: 12px; font-size: var(--font-size-base); }
-    }
-    .login-icon {
-      display: block;
-      width: 56px;
-      height: 56px;
-      margin: 0 auto 12px;
-    }
-    .login-logo {
-      font-family: var(--font-sans);
-      font-size: 16px;
-      font-weight: 400;
-      letter-spacing: 2px;
-      color: var(--text-secondary);
-      margin-bottom: 8px;
-    }
-    .login-sub {
-      font-size: var(--font-size-xs);
-      color: var(--text-muted);
-      letter-spacing: 1px;
-      margin-bottom: 24px;
-    }
-    .login-label {
-      display: block;
-      font-size: var(--font-size-xs);
-      color: var(--text-muted);
-      letter-spacing: 1px;
-      text-transform: uppercase;
-      text-align: left;
-      margin-bottom: 6px;
-    }
+    .login-icon { display: block; margin: 0 auto 12px; }
+    .login-logo { margin-bottom: 26px; font: 650 23px/1.2 var(--font-sans); color: var(--text-bright); }
+    .login-label { display: block; margin-bottom: 8px; text-align: left; color: var(--text-secondary); }
+    .login-input, .login-btn { width: 100%; border-radius: var(--radius); min-height: 46px; }
     .login-input {
-      width: 100%;
       background: var(--bg-base);
-      border: 1px solid var(--border);
-      color: var(--text-bright);
-      font-family: var(--font-mono);
-      font-size: 24px;
-      font-weight: 600;
-      letter-spacing: 8px;
-      text-align: center;
-      padding: 12px;
-      outline: none;
-      margin-bottom: 16px;
-    }
-    .login-input:focus {
-      border-color: var(--text-secondary);
-    }
-    .login-input::placeholder {
-      font-size: 14px;
-      letter-spacing: 2px;
-      color: var(--text-muted);
-    }
-    .login-btn {
-      width: 100%;
-      background: var(--bg-active);
-      color: var(--text-bright);
       border: 1px solid var(--border-bright);
-      font-family: var(--font-mono);
-      font-size: var(--font-size-sm);
-      font-weight: 600;
-      letter-spacing: 1px;
-      padding: 10px;
+      color: var(--text-bright);
+      font: 600 23px/1.4 var(--font-mono);
+      letter-spacing: 0.32em;
+      text-align: center;
+      padding: 10px 0 10px 0.32em;
+      margin-bottom: 14px;
+    }
+    .login-input:focus { outline: 2px solid var(--signal); outline-offset: 2px; }
+    .login-input::placeholder { color: var(--text-muted); }
+    .login-btn {
+      background: var(--signal);
+      color: var(--bg-base);
+      border: 0;
+      font: 600 15px var(--font-sans);
       cursor: pointer;
-      text-transform: uppercase;
-      transition: all 80ms;
     }
-    .login-btn:hover {
-      background: var(--bg-hover);
-      border-color: var(--text-muted);
-    }
-    .login-error {
-      font-size: var(--font-size-xs);
-      color: var(--danger);
-      margin-top: 12px;
-      min-height: 16px;
-    }
-    .login-hint {
-      font-size: var(--font-size-xs);
-      color: var(--text-muted);
-      margin-top: 20px;
-      line-height: 1.6;
-    }
+    .login-btn:hover { background: #ffbc80; }
+    .login-error { font-size: 14px; line-height: 1.5; color: #ffa8a8; }
+    .login-error:not(:empty) { margin-top: 14px; }
+    .login-hint { font-size: 14px; color: var(--text-muted); margin-top: 20px; line-height: 1.5; text-align: left; }
+    .login-hint strong { color: var(--text-primary); font-weight: 500; }
   </style>
 </head>
 <body>
-  <div class="login-box">
+  <main class="login-box">
     <img class="login-icon" src="/icon.svg" alt="" width="56" height="56">
-    <div class="login-logo">SWITCHYARD</div>
+    <h1 class="login-logo">Switchyard</h1>
     <form id="login-form">
-      <label class="login-label" for="code-input">Access code</label>
+      <label class="login-label" for="code-input">6-digit access code</label>
       <input type="text" id="code-input" class="login-input"
-             placeholder="------" maxlength="6" pattern="\d{6}"
+             placeholder="······" maxlength="32" aria-describedby="login-error" pattern="\d{6}"
              inputmode="numeric" autocomplete="off" autofocus>
       <button type="submit" class="login-btn">Open dashboard</button>
     </form>
-    <div class="login-error" id="login-error"></div>
-    <div class="login-hint">
-      A new 6-digit code is made each time the server starts.<br>
-      On this Mac: Switchyard menu bar icon &rsaquo; Copy dashboard access code.<br>
-      If you started the server in a terminal, it is printed there.
-    </div>
-  </div>
+    <div class="login-error" id="login-error" role="status"></div>
+    <p class="login-hint">
+      In the Switchyard menu on your Mac, choose <strong>Copy code</strong>.
+      If you started the server in Terminal, use the code printed there.
+    </p>
+  </main>
   <script src="/login.js"></script>
 </body>
 </html>

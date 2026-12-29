@@ -21,7 +21,7 @@
 
   var STATUS_LABEL = { working: 'Working', waiting: 'Waiting on you', idle: 'Idle', parked: 'Parked' };
   var NO_CONTROL_NOTE = "The Switchyard Mac app isn't connected, so windows can't be moved.";
-  var ONE_DESKTOP_NOTE = 'Switchyard sees windows on every desktop. One opened on another desktop while Switchyard was closed shows up once you go there.';
+  var ONE_DESKTOP_NOTE = 'With one desktop, switching moves other project windows off screen. Show all windows brings them back.';
   var logic = window.MCContextsLogic;
 
   var st = {
@@ -33,10 +33,11 @@
     busy: {},          // action key -> true while a request is in flight
     renaming: null,    // window key being renamed
     newTopicFor: null, // window key waiting for a new topic name
+    form: null,        // the live inline form, kept with its draft while a filter hides the row
     dirty: false,      // data arrived while editing; render when editing ends
     showSystem: false, // show windows from system/utility apps in Unsorted
     picking: null,     // window key whose assign picker is open
-    noIcon: {},        // bundle ids the server has no icon for: show the letter instead
+    noIcon: Object.create(null),        // bundle ids the server has no icon for: show the letter instead
     expanded: {},      // context ids whose full window list is open
   };
 
@@ -97,20 +98,33 @@
     return SYSTEM_BUNDLE_PREFIXES.some(function (p) { return w.bundleId.indexOf(p) === 0; });
   }
 
-  function isEditing() { return st.renaming !== null || st.newTopicFor !== null || st.picking !== null; }
+  function isEditing() { return st.picking !== null || !!(st.form && st.form.isConnected); }
 
   // ── Loading and actions ──────────────────────────────────────────────────
 
   function setData(data) {
     // The app just connected, so a "not reporting" reason from an earlier action is out of date.
+    if (st.data && !st.dirty && !st.error && JSON.stringify(data) === JSON.stringify(st.data)) return;
     if (data.windowControl && !(st.data && st.data.windowControl)) st.actionError = '';
     st.data = data;
     st.loaded = true;
     st.error = '';
     updateBadges();
-    if (isEditing()) { st.dirty = true; return; }
+    if (isEditing() || selectOpen) { st.dirty = true; return; }
+    st.dirty = false;
     render();
   }
+
+  // Replacing a focused native select closes its menu while the owner is choosing a desktop.
+  var selectOpen = false;
+  $body.addEventListener('pointerdown', function (e) { selectOpen = e.target.tagName === 'SELECT'; });
+  $body.addEventListener('keydown', function (e) { if (e.target.tagName === 'SELECT') selectOpen = e.key !== 'Escape'; });
+  $body.addEventListener('change', function () { selectOpen = false; });
+  $body.addEventListener('focusout', function (e) {
+    if (e.target.tagName !== 'SELECT') return;
+    selectOpen = false;
+    setTimeout(function () { if (st.dirty && !isEditing() && !selectOpen) render(); }, 0);
+  });
 
   // Replies and socket pushes can land out of order; an older reply must not put back the view before an action.
   var replies = logic.replyGate();
@@ -118,6 +132,7 @@
   function load() {
     var seq = replies.start();
     return api.list().then(function (data) { if (replies.accept(seq)) setData(data); }).catch(function (err) {
+      if (!replies.accept(seq)) return;
       st.loaded = true;
       st.error = "Couldn't load contexts: " + err.message;
       if (!isEditing()) render();
@@ -130,25 +145,29 @@
   // The result is always said out loud: a notice when it worked, the server's reason when it did not.
   function act(key, fn, name) {
     if (st.busy[key]) return Promise.resolve();
+    var failed = false;
     st.busy[key] = true;
     st.actionError = '';
     st.notice = '';
     clearTimeout(noticeTimer);
-    render();
+    if (!isEditing()) render();
     st.followUp = null;
-    return fn().then(function (res) {
+    return Promise.resolve().then(fn).then(function (res) {
       // An action may answer with its own words and one follow-up button (Go, Undo).
       st.notice = (res && res.notice) || logic.doneText(key.split(':')[0], name);
       st.followUp = (res && res.followUp) || null;
-      noticeTimer = setTimeout(function () { st.notice = ''; st.followUp = null; if (!isEditing()) render(); }, st.followUp ? 10000 : 4000);
+      noticeTimer = setTimeout(function () { st.notice = ''; st.followUp = null; feedback(st.data); }, st.followUp ? 20000 : 4000);
     }).catch(function (err) {
+      failed = true;
       st.actionError = err.message || 'That did not work.';
     }).then(function () {
       delete st.busy[key];
-      var open = logic.editorAfter(key, st);
+      var open = logic.editorAfter(key, st, failed);
       st.renaming = open.renaming;
       st.newTopicFor = open.newTopicFor;
-      if (!isEditing()) st.dirty = false;
+      if (st.renaming === null && st.newTopicFor === null) st.form = null;
+      st.dirty = true;
+      feedback(st.data);
       return load();
     });
   }
@@ -158,7 +177,18 @@
     [$badge, $mobCount].forEach(function (el) { if (el) { el.textContent = b.text; el.hidden = b.hidden; } });
   }
 
+  function edit(form, renaming, newTopicFor) {
+    st.renaming = renaming;
+    st.newTopicFor = newTopicFor;
+    st.form = form;
+    render();
+    var input = form.querySelector('input');
+    input.focus();
+    input.select();
+  }
+
   function endEdit() {
+    st.form = null;
     st.renaming = null;
     st.newTopicFor = null;
     st.dirty = false;
@@ -167,75 +197,110 @@
 
   // ── Rendering ────────────────────────────────────────────────────────────
 
+  var compact = window.matchMedia('(max-width: 640px)');
+  compact.addEventListener('change', function () { if (organizer && st.data) toolbar(st.data, st.data.windowControl); });
+
+  function toolbar(d, control) {
+    var amount = d ? d.sortPlan.moves.length + d.sortPlan.splitting : 0;
+    $sortBtn.disabled = !control || !!st.busy.sort;
+    $sortBtn.title = control ? logic.sortLabel(d.toSort, d.unsortedToMove, d.desktopCount) : NO_CONTROL_NOTE;
+    var label = compact.matches ? 'Sort' : 'Review sort';
+    $sortBtn.textContent = st.busy.sort ? logic.busyLabel('sort') : amount ? label + ' (' + amount + ')' : 'Sort windows';
+    document.getElementById('contexts-search').placeholder = compact.matches ? 'Search' : 'Find a context, app or window';
+    document.getElementById('contexts-new').disabled = !d;
+    $showAllBtn.disabled = !control || !!st.busy.showAll;
+    $showAllBtn.title = control ? 'Bring back every window Switchyard has hidden' : NO_CONTROL_NOTE;
+    $showAllBtn.textContent = st.busy.showAll ? logic.busyLabel('showAll') : compact.matches ? 'Show all' : 'Show all windows';
+    if (d) organizer.update(d);
+  }
+
+  var dismissed = '';
+  function feedback(d) {
+    var message = st.error || st.actionError;
+    var failure = d && d.lastFailure;
+    if (!message && failure && dismissed !== failure.at) message = logic.failureText(failure, Date.now());
+    var box = document.getElementById('contexts-feedback');
+    if (!message && !st.notice) { box.replaceChildren(); return; }
+    var line = message ? h('div', 'ctx-error', message, { role: 'alert' }) : noticeLine();
+    line.appendChild(button('×', 'link ctx-dismiss', 'dismiss', function () {
+      if (failure) dismissed = failure.at;
+      st.notice = st.error = st.actionError = '';
+      box.replaceChildren();
+    }, false, 'Dismiss'));
+    box.replaceChildren(line);
+  }
+
+  function board(frag, d, control) {
+    var filtered = organizer.filtered();
+    var results = organizer.results(d);
+    if (!filtered) {
+      if (logic.needsSetup(d)) frag.appendChild(setupCard(d));
+      if (d.contexts.length) add(frag, add(h('div', 'ctx-overview'), summary(d), needsYou(d, control)));
+      if (desktopsUi) add(frag, desktopsUi.section(d, control));
+      if (d.suggestions.length && suggestionsUi) frag.appendChild(suggestionsUi.section(d, control, control ? '' : NO_CONTROL_NOTE));
+    }
+    if (results.contexts.length) frag.appendChild(cards(d, control, results.contexts));
+    if (results.unsorted.length || (dragUi && !filtered && d.contexts.length)) {
+      frag.appendChild(unsortedSection(d, results.unsorted));
+    }
+    if (filtered && !results.contexts.length && !results.unsorted.length) {
+      frag.appendChild(h('div', 'ctx-note', organizer.searching() ? 'No matching contexts or windows.' : 'All windows have a context.'));
+    }
+    if (filtered) return;
+    if (control && d.desktopMode !== 'desktops') frag.appendChild(h('div', 'ctx-foot ctx-muted', d.desktopNote || ONE_DESKTOP_NOTE));
+    if (d.desktopMode === 'desktops') add(frag, autoTidyToggle(d), layoutsUi && layoutsUi.section(d, control));
+  }
+
+  // A running server can serve updated files before it knows the new organizer route.
+  function readOnlyBoard(frag, d) {
+    $view.querySelector('.ctx-toolbar').hidden = true;
+    var list = h('div', 'ctx-cards');
+    d.contexts.forEach(function (c) {
+      var card = add(h('article', 'ctx-card'), h('strong', 'ctx-w-label', c.name), h('span', 'ctx-muted', logic.desktopLabel(c)));
+      c.windows.forEach(function (w) { card.appendChild(h('div', 'ctx-w-label', logic.windowLabel(w))); });
+      list.appendChild(card);
+    });
+    add(frag, add(h('section', 'ctx-setup ctx-offline'), h('strong', null, 'View only'),
+      h('span', null, 'Restart the Switchyard server and reload this page to organize windows.')), list);
+  }
+
   function render() {
     if (!$view.classList.contains('active') && st.loaded && $body.firstChild) {
-      // Hidden view: skip the work, show() renders when it opens.
       st.dirty = true;
       return;
     }
-    var focusKey = document.activeElement && $body.contains(document.activeElement)
-      ? document.activeElement.getAttribute('data-fk') : null;
-
+    st.dirty = false;
+    var focusKey = $body.contains(document.activeElement) ? document.activeElement.getAttribute('data-fk') : null;
+    var scroll = $body.scrollTop;
+    var strip = $body.querySelector('.ctx-desk-grid');
+    var left = strip ? strip.scrollLeft : 0;
     var frag = document.createDocumentFragment();
     var d = st.data;
     var control = !!(d && d.windowControl);
-
-    if ($sortBtn) {
-      $sortBtn.disabled = !control || !!st.busy.sort;
-      $sortBtn.title = control ? '' : NO_CONTROL_NOTE;
-      var label = d ? logic.sortLabel(d.toSort, d.unsortedToMove, d.desktopCount) : 'Sort windows';
-      $sortBtn.textContent = st.busy.sort ? logic.busyLabel('sort') : label;
-      if (control && label !== 'Sort windows') $sortBtn.title = label.replace(/^Sort \u00B7 /, '') + '. Keep hands off the mouse while it runs; Esc stops it.';
-    }
-    var $newCtx = document.getElementById('contexts-new');
-    if ($newCtx) $newCtx.disabled = !d;
-    if ($showAllBtn) {
-      $showAllBtn.disabled = !control || !!st.busy.showAll;
-      $showAllBtn.title = control ? 'Bring back every window Switchyard has hidden' : NO_CONTROL_NOTE;
-      $showAllBtn.textContent = st.busy.showAll ? logic.busyLabel('showAll') : 'Show all windows';
-    }
-
-    var errorText = st.error || st.actionError;
-    if (errorText) frag.appendChild(h('div', 'ctx-error', errorText, { role: 'alert' }));
-    else if (st.notice && !(d && d.lastFailure)) frag.appendChild(noticeLine());
-    if (d && d.lastFailure) frag.appendChild(h('div', 'ctx-error', logic.failureText(d.lastFailure, Date.now()), { role: 'alert' }));
-
-    if (!st.loaded) {
-      frag.appendChild(h('div', 'ctx-note', 'Loading contexts\u2026'));
-    } else if (d) {
-      if (logic.needsSetup(d)) frag.appendChild(setupCard(d));
-      if (d.contexts.length || d.unsorted.length) {
-        frag.appendChild(summary(d));
-        var needs = needsYou(d, control);
-        if (needs) frag.appendChild(needs);
-        if (d.suggestions.length && suggestionsUi) frag.appendChild(suggestionsUi.section(d, control, control ? '' : NO_CONTROL_NOTE));
-        frag.appendChild(cards(d, control));
-        if (d.unsorted.length || dragUi) frag.appendChild(unsortedSection(d)); // empty: shown only as a drop target
-        if (control && d.desktopNote) frag.appendChild(h('div', 'ctx-foot ctx-muted', d.desktopNote));
-        else if (control && d.desktopMode !== 'desktops') frag.appendChild(h('div', 'ctx-foot ctx-muted', ONE_DESKTOP_NOTE));
-        if (d.desktopMode === 'desktops') frag.appendChild(autoTidyToggle(d));
-        if (d.desktopMode === 'desktops') add(frag, desktopsUi && desktopsUi.section(d, control), layoutsUi && layoutsUi.section(d, control));
-      }
-    } else {
-      var note = logic.noDataNote(errorText);
+    if (organizer) toolbar(d, control);
+    feedback(d);
+    if (!st.loaded) frag.appendChild(h('div', 'ctx-note', 'Loading contexts…'));
+    else if (d && !organizer) readOnlyBoard(frag, d);
+    else if (d) board(frag, d, control);
+    else {
+      var note = logic.noDataNote(st.error || st.actionError);
       if (note) frag.appendChild(h('div', 'ctx-note', note));
       frag.appendChild(button('Try again', '', 'retry', load));
     }
-
-    while ($body.firstChild) $body.removeChild($body.firstChild);
-    $body.appendChild(frag);
-
-    var input = $body.querySelector('.ctx-input');
-    if (input) { input.focus(); input.select(); }
-    else if (focusKey) {
-      var again = $body.querySelector('[data-fk="' + focusKey.replace(/["\\]/g, '\\$&') + '"]');
-      if (again && !again.disabled) again.focus();
+    $body.replaceChildren(frag);
+    $body.scrollTop = scroll;
+    var nextStrip = $body.querySelector('.ctx-desk-grid');
+    if (nextStrip && left) nextStrip.scrollLeft = left;
+    if (focusKey) {
+      var again = $body.querySelector('[data-fk="' + CSS.escape(focusKey) + '"]');
+      if (again && !again.disabled) again.focus({ preventScroll: true });
     }
   }
 
   // editing(on) holds re-renders while a window is dragged, the way an open picker does.
-  var uiDeps = { h: h, add: add, button: button, act: act, request: request, busy: st.busy, appIcon: appIcon, dot: dot, isSystemWindow: isSystemWindow, data: function () { return st.data; },
+  var uiDeps = { render: render, undoMove: undoMove, moveResult: moveResult, h: h, add: add, button: button, act: act, request: request, busy: st.busy, appIcon: appIcon, dot: dot, isSystemWindow: isSystemWindow, data: function () { return st.data; },
     editing: function (on) { st.picking = on ? 'drag' : null; if (!on && st.dirty) endEdit(); } };
+  var organizer = window.MCOrganizer ? window.MCOrganizer(uiDeps) : null;
   var dragUi = uiDeps.drag = window.MCDragDrop ? window.MCDragDrop(uiDeps) : null;
   var newContextUi = window.MCNewContext ? window.MCNewContext(uiDeps) : null;
   var layoutsUi = window.MCLayouts ? window.MCLayouts(uiDeps) : null;
@@ -244,7 +309,10 @@
 
   function noticeLine() {
     var f = st.followUp;
-    var line = h('div', 'ctx-ok' + (f && f.toast ? ' ctx-toast' : ''), st.notice, { role: 'status' });
+    var line = h('div', 'ctx-ok', st.notice, { role: 'status' });
+    if (f && f.go) line.appendChild(button('Go', 'link', 'go', function () {
+      act('switch:' + f.go.id, function () { return api.switchTo(f.go.id); }, f.go.name);
+    }));
     if (f) line.appendChild(button(f.label, 'link', 'followup', function () { act(f.key, f.run, f.name); }));
     return line;
   }
@@ -262,13 +330,13 @@
 
   // First run, and any time a step is still open: what Switchyard does and what to do next.
   function setupCard(d) {
-    var first = !d.contexts.length;
+    if (d.contexts.length) return add(h('section', 'ctx-setup ctx-offline'),
+      h('strong', null, 'Mac app offline'),
+      h('span', null, 'Open Switchyard on your Mac to control windows. Check Accessibility in Privacy & Security if it stays offline.'));
     var card = h('section', 'ctx-setup', null, { 'aria-label': 'Getting started' });
     add(card,
-      h('div', 'ctx-setup-title', first ? 'Switchyard sorts your windows by project' : 'One more step'),
-      h('div', 'ctx-setup-lead', first
-        ? 'Each project you run an agent in becomes a context with its own desktop. Switch to one and its windows come forward; the rest step aside.'
-        : 'Agents are reporting. Window switching starts once the Mac app is connected.'));
+      h('h2', 'ctx-setup-title', 'Keep each project’s windows together'),
+      h('p', 'ctx-setup-lead', 'A context groups the apps and windows you use for a project.'));
     var list = h('ol', 'ctx-steps');
     logic.setupSteps(d).forEach(function (s, i) {
       var li = h('li', 'ctx-step' + (s.done ? ' done' : ''));
@@ -278,7 +346,7 @@
         h('span', 'ctx-step-state', s.done ? 'Done' : 'To do'));
       list.appendChild(li);
     });
-    add(card, list, h('div', 'ctx-setup-foot', ONE_DESKTOP_NOTE));
+    add(card, list);
     return card;
   }
 
@@ -308,14 +376,14 @@
     var waiting = d.contexts.filter(function (c) { return c.status === 'waiting'; });
     if (!waiting.length) return null;
     var box = h('section', 'ctx-needs', null, { 'aria-label': 'Needs you' });
-    add(box, h('div', 'ctx-section-title', 'Needs you'));
+    add(box, h('span', 'ctx-section-title', 'Needs you'));
     waiting.forEach(function (c) {
       var agent = c.agents.filter(function (a) { return a.status === 'waiting'; })[0];
       var line = h('div', 'ctx-needs-row');
       var text = h('span', 'ctx-needs-text');
       add(text, h('b', null, c.name));
-      if (agent && agent.lastAction) text.appendChild(document.createTextNode(' \u00B7 ' + agent.lastAction));
-      add(line, pill('waiting'), text,
+      if (agent && agent.lastAction && !/needs your input/i.test(agent.lastAction)) text.appendChild(document.createTextNode(' \u00B7 ' + agent.lastAction));
+      add(line, text,
         button('Jump', 'primary', 'jump:' + c.id, function () {
           act('switch:' + c.id, function () { return api.switchTo(c.id); }, c.name);
         }, !control || !!st.busy['switch:' + c.id], control ? '' : NO_CONTROL_NOTE));
@@ -332,53 +400,68 @@
     Object.keys(st.expanded).forEach(function (id) { if (!live[id]) delete st.expanded[id]; });
   }
 
-  function cards(d, control) {
+  function cards(d, control, results) {
     pruneExpanded(d);
-    var grid = h('div', 'ctx-cards', null, { role: 'list', 'aria-label': 'Contexts' });
-    logic.byDesktop(d.contexts).forEach(function (c) { grid.appendChild(contextCard(c, d, control)); });
+    var grid = h('div', 'ctx-cards');
+    logic.byDesktop(results).forEach(function (c) { grid.appendChild(contextCard(c, d, control)); });
     return grid;
   }
 
   function contextCard(c, d, control) {
     var parked = c.status === 'parked';
     var active = d.activeContextId === c.id;
-    var card = h('article', 'ctx-card' + (parked ? ' parked' : '') + (active ? ' active' : ''), null, { role: 'listitem' });
-    if (dragUi) dragUi.card(card, c);
-
-    // Same order on every card: head (dot, name, actions), meta, one agent line (maybe empty), windows.
+    var card = h('article', 'ctx-card' + (parked ? ' parked' : '') + (active ? ' active' : ''), null, { 'aria-label': c.name });
+    if (control && !parked && dragUi) dragUi.card(card, c);
     var head = h('div', 'ctx-card-head');
-    add(head, dot(c.color), st.renaming === 'ctx:' + c.id ? contextNameForm(c) : contextName(c), cardActions(c, control, parked));
-    var meta = desktopsUi ? desktopsUi.cardMeta(c, d) : h('div', 'ctx-card-meta ctx-status-' + c.status, logic.cardMeta(c) + (c.desktopShared ? ' \u00B7 shared' : ''));
-    var actions = c.agents.map(function (a) { return a.name + (a.lastAction ? ': ' + a.lastAction : ''); }).join('\n');
-    var agents = h('div', 'ctx-card-agents', logic.agentSummary(c), actions ? { title: actions } : null);
-    add(card, head, meta, agents, !parked && c.desktop != null && layoutsUi && d.layouts.length ? layoutsUi.cardSelect(c, d) : null);
+    add(head, dot(c.color), st.renaming === 'ctx:' + c.id ? st.form : contextName(c), pill(c.status));
+    var meta = desktopsUi.cardMeta(c, d);
+    if (!parked && c.desktop != null && layoutsUi && d.layouts.length) meta.appendChild(layoutsUi.cardSelect(c, d));
+    var actions = c.agents.map(function (a) { return a.name + (a.lastAction ? ' · ' + a.lastAction : ''); }).join('\n');
+    var agents = c.agents.length ? h('div', 'ctx-card-agents', logic.agentSummary(c), { title: actions }) : null;
+    add(card, head, meta, agents);
 
     var wins = h('ul', 'ctx-card-wins');
     if (parked) {
-      wins.appendChild(noteRow(c.parkedWindowCount
-        ? c.parkedWindowCount + (c.parkedWindowCount === 1 ? ' window' : ' windows') + ' closed \u00B7 tabs saved'
-        : 'Windows closed \u00B7 tabs saved'));
-    } else if (c.windows.length) {
+      var saved = c.parkedWindowCount;
+      wins.appendChild(noteRow(saved ? 'Tabs saved for ' + saved + (saved === 1 ? ' window' : ' windows') : 'No saved browser tabs'));
+    }
+    if (c.windows.length) {
       var moveTo = logic.moveItems(d.contexts, c.id);
       var home = c.desktop != null ? c.desktop : d.activeDesktop;
-      var list = logic.visibleWindows(c.windows, !!st.expanded[c.id]);
+      var list = logic.visibleWindows(c.windows, !!st.expanded[c.id] || organizer.filtered() || organizer.selecting());
       list.shown.forEach(function (w) { wins.appendChild(windowLine(w, moveTo, home, c)); });
-      if (list.more || list.collapsible) wins.appendChild(moreRow(c, list.more));
+      if (!organizer.filtered() && !organizer.selecting() && (list.more || list.collapsible)) wins.appendChild(moreRow(c, list.more));
       var stray = logic.strayHint(c);
-      if (stray) wins.appendChild(add(noteRow(stray), button('Move here', 'link', 'gather:' + c.id, function () {
+      if (stray && !parked && !organizer.filtered()) wins.appendChild(add(noteRow(stray), button('Move here', 'link', 'gather:' + c.id, function () {
         act('gather:' + c.id, function () { return api.gather(c.id); }, c.name);
       }, !control || !!st.busy['gather:' + c.id])));
-    } else {
-      wins.appendChild(noteRow('No windows yet'));
+    } else if (!parked) {
+      wins.appendChild(noteRow(control ? 'Drop a window here' : 'No windows yet'));
     }
-    card.appendChild(wins);
+    add(card, wins, organizer.selecting() ? null : cardActions(c, control, parked));
     return card;
+  }
+
+  function removeButton(c) {
+    var key = 'remove:' + c.id;
+    var b = button('Remove', 'ctx-remove', key, function () {
+      if (!window.confirm(logic.removePrompt(c))) return;
+      act(key, function () {
+        return api.remove(c.id, c.parkedWindowCount).then(function () {
+          delete st.expanded[c.id];
+          return { notice: 'Removed ' + c.name + '. Its windows stayed open.' };
+        });
+      });
+    }, !!st.busy[key]);
+    b.setAttribute('aria-label', 'Remove context ' + c.name);
+    return b;
   }
 
   function cardActions(c, control, parked) {
     var acts = h('div', 'ctx-acts');
     var tip = control ? '' : NO_CONTROL_NOTE;
     if (parked) {
+      acts.appendChild(removeButton(c));
       acts.appendChild(button(st.busy['restore:' + c.id] ? logic.busyLabel('restore') : 'Restore', 'primary', 'restore:' + c.id, function () {
         act('restore:' + c.id, function () { return api.restore(c.id); }, c.name);
       }, !control || !!st.busy['restore:' + c.id], tip));
@@ -386,11 +469,17 @@
     }
     return add(acts,
       button(st.busy['park:' + c.id] ? logic.busyLabel('park') : 'Park', '', 'park:' + c.id, function () {
-        act('park:' + c.id, function () { return api.park(c.id); }, c.name);
-      }, !control || !!st.busy['park:' + c.id], tip || 'Close this context\u2019s browser windows and save their tabs'),
+        if (!window.confirm('Park “' + c.name + '”? Switchyard will save and close its restorable Chrome windows. Other apps will stay open.')) return;
+        act('park:' + c.id, function () {
+          return api.park(c.id).then(function (res) {
+            return { notice: 'Parked ' + c.name + (res.parkedWindows ? '. Saved tabs for ' + res.parkedWindows + ' Chrome window' + (res.parkedWindows === 1 ? '.' : 's.') : '. No browser tabs were closed.') };
+          });
+        }, c.name);
+      }, !control || !!st.busy['park:' + c.id], tip || 'Save and close restorable Chrome windows'),
       c.desktop != null ? button(st.busy['tidy:' + c.id] ? logic.busyLabel('tidy') : 'Tidy', '', 'tidy:' + c.id, function () {
         act('tidy:' + c.id, function () { return api.tidy(c.id).then(tidyResult); });
       }, !control || !!st.busy['tidy:' + c.id], tip || 'Lay out every window on Desktop ' + c.desktop) : null,
+      removeButton(c),
       button(st.busy['switch:' + c.id] ? logic.busyLabel('switch') : 'Switch', 'primary', 'switch:' + c.id, function () {
         act('switch:' + c.id, function () { return api.switchTo(c.id); }, c.name);
       }, !control || !!st.busy['switch:' + c.id], tip || 'Show this context\u2019s windows and hide the others'));
@@ -402,11 +491,21 @@
     return { notice: logic.tidyText(res), followUp: undo };
   }
 
-  // "Moved to aral · Desktop 2 · Go": the owner stays put; Go follows the window.
-  function moveResult(res, target) {
-    var go = res && res.moving && target && target.id !== logic.UNSORTED_ID
-      ? { label: 'Go', key: 'switch:' + target.id, name: target.name, run: function () { return api.switchTo(target.id); } } : null;
-    return { notice: logic.moveResultText(res, target ? target.name : 'Unsorted'), followUp: go };
+  function undoMove(res) {
+    if (!res || !res.undoId) return null;
+    return { label: 'Undo', key: 'undoMove', run: function () {
+      return api.undoMove(res.undoId).then(function (result) {
+        return { notice: result.moving ? 'Returning windows to their original desktops…' : 'Move undone.' };
+      });
+    } };
+  }
+
+  function moveResult(res, target, count) {
+    var undo = undoMove(res);
+    if (undo && res.moving && target && target.id !== logic.UNSORTED_ID) undo.go = target;
+    var name = target ? target.name : 'Unsorted';
+    var text = count > 1 ? 'Moved ' + count + ' windows to ' + name : logic.moveResultText(res, name);
+    return { notice: res.moving ? text.replace(/^Moved /, 'Moving ') : text, followUp: undo };
   }
 
   function letterIcon(w) {
@@ -427,17 +526,20 @@
   }
 
   // The title is a button: it brings this one window to the front.
-  function windowTitle(w, activeDesktop, unsorted) {
+  function windowTitle(w, activeDesktop, unsorted, project) {
     var key = 'focus:' + w.key;
-    var b = h('button', 'ctx-w-text', null, { type: 'button', 'data-fk': key, title: logic.windowTip(w) });
-    var parts = logic.windowParts(w);
+    var b = organizer.selecting() ? h('span', 'ctx-w-text') :
+      h('button', 'ctx-w-text', null, { type: 'button', 'data-fk': key, title: logic.windowTip(w) });
+    var parts = logic.windowParts(w, project);
     b.appendChild(h('span', 'ctx-w-label', parts.text));
     if (parts.tabs) b.appendChild(h('span', 'ctx-w-tabs', '\u00B7 ' + parts.tabs));
     var place = logic.windowPlace(w, activeDesktop, unsorted);
     var tag = logic.placeTag(w, activeDesktop);
-    // "D5" is for the eye; screen readers get the long form ("Desktop 5 · not moved yet") instead.
-    if (tag) b.appendChild(add(h('span', 'ctx-w-place', null, { title: place }),
-      h('span', null, tag, { 'aria-hidden': 'true' }), h('span', 'sr-only', place)));
+    if (tag) b.appendChild(h('span', 'ctx-w-place', tag, { title: place }));
+    if (organizer.selecting()) return add(h('label', 'ctx-pick-row'), organizer.checkbox(w), appIcon(w), b);
+    b.disabled = !st.data.windowControl;
+    b.prepend(h('span', 'sr-only', 'Focus ' + w.app));
+    if (place) b.setAttribute('aria-description', place);
     b.addEventListener('click', function () { act(key, function () { return api.focusWindow(w.key); }); });
     return b;
   }
@@ -459,40 +561,47 @@
   }
 
   function windowLine(w, moveTo, activeDesktop, c) {
-    if (st.renaming === w.key) return add(h('li', 'ctx-w'), renameForm(w));
-    if (st.newTopicFor === w.key) return add(h('li', 'ctx-w'), newTopicForm(w));
     var li = h('li', 'ctx-w');
-    if (dragUi) dragUi.source(li, w, { id: c.id, name: c.name }, logic.windowLabel(w));
+    if (organizer.selecting()) return add(li, windowTitle(w, activeDesktop, false, c.name));
+    if (st.renaming === w.key || st.newTopicFor === w.key) return add(li, st.form);
+    if (dragUi && st.data.windowControl) dragUi.source(li, w, { id: c.id, name: c.name }, logic.windowLabel(w));
     var acts = h('span', 'ctx-w-acts');
     if (logic.canRename(w)) {
-      acts.appendChild(button('Rename', 'link ctx-w-rename', 'rename:' + w.key, function () {
-        st.renaming = w.key;
-        render();
-      }, false, 'Rename this Chrome window'));
+      var rename = button('', 'link ctx-w-rename', 'rename:' + w.key, function () {
+        edit(renameForm(w), w.key, null);
+      }, !st.data.windowControl, 'Rename this Chrome window');
+      rename.setAttribute('aria-label', 'Rename ' + logic.windowLabel(w));
+      acts.appendChild(rename);
     }
     acts.appendChild(movePicker(w, logic.windowLabel(w), moveTo));
-    return add(li, appIcon(w), windowTitle(w, activeDesktop), acts);
+    return add(li, appIcon(w), windowTitle(w, activeDesktop, false, c.name), acts);
   }
 
   // Move a sorted window to another context, or back to Unsorted. Either way it is the owner's choice.
+  function pickerClosed() {
+    st.picking = null;
+    // Finish the outside click before replacing the row it landed on.
+    setTimeout(function () { if (st.dirty && !isEditing()) render(); }, 0);
+  }
+
   function movePicker(w, text, moveTo) {
     var key = 'move:' + w.key;
     var picker = window.MCPicker.create({
       ariaLabel: 'Move ' + text + ' to another context',
       fk: key,
-      disabled: !!st.busy[key],
+      disabled: !st.data.windowControl || !!st.busy[key],
       label: st.busy[key] ? logic.busyLabel('move') : 'Move',
       items: moveTo,
       onOpen: function () { st.picking = w.key; },
-      onClose: function () { st.picking = null; if (st.dirty) endEdit(); },
+      onClose: pickerClosed,
       onPick: function (id) {
         var target = moveTo.filter(function (it) { return it.id === id; })[0];
         act(key, function () {
-          return (id === logic.UNSORTED_ID ? api.unassign(w.key) : api.assign(w.key, id))
+          return api.move([w.key], id === logic.UNSORTED_ID ? null : id)
             .then(function (res) { return moveResult(res, target); });
         }, target ? target.name : '');
       },
-      onNew: function () { st.newTopicFor = w.key; render(); },
+      onNew: function () { edit(newTopicForm(w), null, w.key); },
     });
     picker.className += ' ctx-w-move';
     return picker;
@@ -501,7 +610,7 @@
   // The context name is a button: click it to rename the context in place.
   function contextName(c) {
     var b = h('button', 'ctx-name-text', c.name, { type: 'button', title: 'Rename ' + c.name, 'aria-label': 'Rename ' + c.name });
-    b.addEventListener('click', function () { st.renaming = 'ctx:' + c.id; render(); });
+    b.addEventListener('click', function () { edit(contextNameForm(c), 'ctx:' + c.id, null); });
     return b;
   }
 
@@ -518,9 +627,8 @@
     input.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') { e.preventDefault(); endEdit(); }
     });
-    input.addEventListener('blur', function () { if (st.renaming === 'ctx:' + c.id) form.requestSubmit(); });
-    form.appendChild(input);
-    setTimeout(function () { input.focus(); input.select(); }, 0);
+    add(form, input, button('Save', 'primary', 'save-context', function () { form.requestSubmit(); }),
+      button('Cancel', '', 'cancel-context', endEdit));
     return form;
   }
 
@@ -546,24 +654,22 @@
   }
 
   // Unsorted: one tidy list, each window with the same assign picker.
-  function unsortedSection(d) {
+  function unsortedSection(d, windows) {
     var box = h('section', 'ctx-unsorted-box' + (d.unsorted.length ? '' : ' ctx-unsorted-empty'), null, { 'aria-label': 'Unsorted windows' });
-    if (dragUi) dragUi.unsorted(box);
-    var system = d.unsorted.filter(isSystemWindow);
-    var shown = st.showSystem ? d.unsorted.slice() : d.unsorted.filter(function (w) { return !isSystemWindow(w); });
+    if (dragUi && d.windowControl) dragUi.unsorted(box);
+    var system = windows.filter(isSystemWindow);
+    var shown = st.showSystem || organizer.searching() ? windows : windows.filter(function (w) { return !isSystemWindow(w); });
     var head = h('div', 'ctx-unsorted-head');
-    var count = logic.unsortedCountText(d.unsorted.length - system.length);
+    var count = logic.unsortedCountText(shown.length);
     add(head, h('span', 'ctx-section-title', 'Unsorted'), count ? h('span', 'ctx-muted', count) : null);
     box.appendChild(head);
 
     var list = h('ul', 'ctx-unsorted-list');
-    var items = logic.byDesktop(d.contexts).map(function (c) {
-      return { id: c.id, name: c.name, color: c.color, meta: logic.desktopLabel(c).replace(' \u00B7 shared', '') };
-    });
+    var items = logic.moveItems(d.contexts, null).filter(function (item) { return item.id !== logic.UNSORTED_ID; });
     shown.forEach(function (w) { list.appendChild(unsortedWindow(w, d, items)); });
     if (!shown.length) list.appendChild(noteRow('Nothing to sort.'));
     box.appendChild(list);
-    if (system.length) {
+    if (system.length && !organizer.searching()) {
       box.appendChild(button(st.showSystem
         ? 'Hide system windows'
         : 'Show ' + system.length + ' system ' + (system.length === 1 ? 'window' : 'windows'),
@@ -578,23 +684,24 @@
   function unsortedWindow(w, d, items) {
     var li = h('li', 'ctx-w');
     var text = logic.windowLabel(w);
-    if (st.newTopicFor === w.key) return add(li, newTopicForm(w));
-    if (dragUi) dragUi.source(li, w, null, text);
+    if (organizer.selecting()) return add(li, windowTitle(w, d.activeDesktop, true));
+    if (st.newTopicFor === w.key || st.renaming === w.key) return add(li, st.form);
+    if (dragUi && d.windowControl) dragUi.source(li, w, null, text);
     add(li, appIcon(w), windowTitle(w, d.activeDesktop, true));
     var acts = add(h('span', 'ctx-w-acts ctx-w-acts-always'), window.MCPicker.create({
       ariaLabel: 'Assign ' + text + ' to a context',
       fk: 'assign:' + w.key,
-      disabled: !!st.busy['assign:' + w.key],
+      disabled: !d.windowControl || !!st.busy['assign:' + w.key],
       label: st.busy['assign:' + w.key] ? logic.busyLabel('assign') : 'Assign to\u2026',
       items: items,
       suggestedId: logic.suggestedContextId(w, d.contexts, d.suggestions),
       onOpen: function () { st.picking = w.key; },
-      onClose: function () { st.picking = null; if (st.dirty) endEdit(); },
+      onClose: pickerClosed,
       onPick: function (id) {
         var target = items.filter(function (it) { return it.id === id; })[0];
-        act('assign:' + w.key, function () { return api.assign(w.key, id).then(function (res) { return moveResult(res, target); }); });
+        act('assign:' + w.key, function () { return api.move([w.key], id).then(function (res) { return moveResult(res, target); }); });
       },
-      onNew: function () { st.newTopicFor = w.key; render(); },
+      onNew: function () { edit(newTopicForm(w), null, w.key); },
     }));
     return add(li, acts);
   }
@@ -609,7 +716,10 @@
       var name = input.value.trim();
       if (!name) return;
       act('assign:' + w.key, function () {
-        return api.create(name).then(function (id) { return api.assign(w.key, id); });
+        return api.create(name).then(function (id) {
+          return api.move([w.key], id).then(function (res) { return moveResult(res, { id: id, name: name }); },
+            function (err) { throw new Error('Created ' + name + '. ' + err.message); });
+        });
       });
     });
     input.addEventListener('keydown', function (e) {
@@ -623,11 +733,7 @@
 
   // ── Sort button ──────────────────────────────────────────────────────────
 
-  if ($sortBtn) {
-    $sortBtn.addEventListener('click', function () {
-      act('sort', function () { return api.sort(); });
-    });
-  }
+  if ($sortBtn && organizer) $sortBtn.addEventListener('click', organizer.sort);
   var $newBtn = document.getElementById('contexts-new');
   if ($newBtn && newContextUi) $newBtn.addEventListener('click', newContextUi.open);
   if ($showAllBtn) {
@@ -658,6 +764,7 @@
     clearInterval(pollTimer);
     pollTimer = null;
     if (on) {
+      if (st.dirty) render();
       load();
       // Fallback for missed WebSocket messages.
       pollTimer = setInterval(function () { if (!document.hidden && !isEditing()) load(); }, 30000);

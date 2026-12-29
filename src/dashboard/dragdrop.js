@@ -9,8 +9,6 @@
 (function (root) {
   'use strict';
 
-  var ASSIGN = '/api/contexts/assign', UNASSIGN = '/api/contexts/unassign';
-
   function open(owner) { return { ok: true, owner: owner, name: owner ? owner.name : 'Unsorted', reason: '' }; }
   function shut(owner, reason) { return { ok: false, owner: owner, name: owner ? owner.name : 'Unsorted', reason: reason }; }
 
@@ -31,18 +29,11 @@
 
   // The POST a drop makes: assign to the target's context, or unassign for Unsorted.
   function dropRequest(windowKey, target) {
-    return target.owner
-      ? { path: ASSIGN, body: { windowKey: windowKey, contextId: target.owner.id } }
-      : { path: UNASSIGN, body: { windowKey: windowKey } };
+    return { path: '/api/contexts/move', body: { windowKeys: [windowKey], contextId: target.owner ? target.owner.id : null } };
   }
 
-  function undoPlan(fromContextId) {
-    return fromContextId ? { action: 'assign', contextId: fromContextId } : { action: 'unassign' };
-  }
-
-  // The POST Undo makes: back to the context it came from, or back to Unsorted.
-  function undoRequest(windowKey, fromContextId) {
-    return dropRequest(windowKey, { owner: fromContextId ? { id: fromContextId } : null });
+  function undoRequest(undoId) {
+    return { path: '/api/contexts/move/undo', body: { undoId: undoId } };
   }
 
   // What a target says while a drag is on: the invite, or why it refuses.
@@ -55,7 +46,7 @@
 
   function undoText(fromName) { return fromName ? 'Moved back to ' + fromName : 'Back in Unsorted'; }
 
-  var logic = { dropTarget: dropTarget, dropRequest: dropRequest, undoPlan: undoPlan, undoRequest: undoRequest,
+  var logic = { dropTarget: dropTarget, dropRequest: dropRequest, undoRequest: undoRequest,
     targetNote: targetNote, dropText: dropText, undoText: undoText };
   if (typeof module === 'object' && module.exports) { module.exports = logic; return; }
 
@@ -145,9 +136,10 @@
     function drop(t) {
       var windowKey = drag.windowKey, from = drag.from;
       finish();
-      var go = dropRequest(windowKey, t), back = undoRequest(windowKey, from ? from.id : null);
+      var go = dropRequest(windowKey, t);
       act('drop:' + windowKey, function () {
         return request('POST', go.path, go.body).then(function (res) {
+          var back = undoRequest(res.undoId);
           return {
             notice: dropText(res, t.name),
             followUp: {
