@@ -1,5 +1,37 @@
-import { describe, it, expect } from '../support/harness.ts';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, it, expect, afterAll } from '../support/harness.ts';
+import { setupTestDb, teardownTestDb } from '../helpers.ts';
 import { pathsFromToolInput, pickWorkFolder } from '../../src/contexts/workfolder.ts';
+
+const dir = realpathSync(setupTestDb());
+const { getDb, getAgents, upsertAgent, insertEvent } = await import('../../src/db.ts');
+const { ContextsService } = await import('../../src/contexts/service.ts');
+afterAll(() => teardownTestDb(dir));
+
+it('repeated_edits_in_a_plain_folder_never_create_a_project_named_after_a_file', async () => {
+  const cwd = join(dir, 'atlas');
+  mkdirSync(join(cwd, 'src'), { recursive: true });
+  const file = join(cwd, 'src', 'routes.ts');
+  writeFileSync(file, '');
+  const timestamp = new Date().toISOString();
+  upsertAgent({
+    id: 'atlas:main', session_id: 'atlas', agent_id: 'main', name: 'atlas', cwd, status: 'active',
+    model: null, current_mission_id: null, first_seen_at: timestamp, last_seen_at: timestamp,
+  });
+  for (let i = 0; i < 6; i++) {
+    insertEvent({
+      agent_id: 'atlas:main', session_id: 'atlas', event_type: 'PreToolUse', tool_name: 'Edit',
+      tool_input: JSON.stringify({ file_path: file }), tool_output: null, mission_id: null, timestamp,
+    });
+  }
+  const service = new ContextsService({ db: getDb(), listAgents: getAgents });
+  try {
+    expect((await service.view()).contexts.map((c) => c.folder)).toEqual([cwd]);
+  } finally {
+    service.stop();
+  }
+});
 
 describe('pathsFromToolInput', () => {
   it('file_tools_give_their_absolute_path', () => {

@@ -178,7 +178,7 @@ export class ContextsService {
     const cached = this.workFolders.get(agent.id);
     if (cached?.seenAt === agent.last_seen_at) return cached.folder;
     const paths = this.store.recentToolInputs(agent.session_id, WORK_SAMPLE).flatMap(pathsFromToolInput);
-    const touched = await Promise.all(paths.map((p) => this.signals.folderRoot(p)));
+    const touched = await Promise.all(paths.map((p) => this.signals.folderRoot(p, base)));
     const folder = pickWorkFolder(base, touched);
     this.workFolders.set(agent.id, { seenAt: agent.last_seen_at, folder });
     return folder;

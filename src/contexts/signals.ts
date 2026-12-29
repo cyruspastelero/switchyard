@@ -15,8 +15,8 @@ const CACHE_TTL_MS = 60_000;
 const CACHE_MAX_ENTRIES = 256;
 
 export interface SignalSource {
-  /** Git root of `cwd`, or `cwd` itself when it is not inside a repository. */
-  folderRoot(cwd: string): Promise<string>;
+  /** Git root, or the session folder for paths it contains outside a repository. */
+  folderRoot(path: string, sessionFolder?: string): Promise<string>;
   /** URL patterns that identify the folder (git remote, Vercel, Supabase, listening ports). */
   patterns(folder: string): Promise<readonly string[]>;
   /** Other names the project goes by: package name, Vercel project name, Supabase project id. */
@@ -121,11 +121,6 @@ async function run(file: string, args: readonly string[], cwd?: string): Promise
   }
 }
 
-/**
- * Nearest folder at or above `cwd` holding a `.git` entry (a directory, or a file in worktrees).
- * A filesystem walk rather than `git rev-parse`: no subprocess, so it can't time out under load
- * and turn a subfolder into a context of its own. Falls back to `cwd`.
- */
 /** A repository reached through a symlink (an old folder name, say) is the same project as its real path. */
 function realRoot(dir: string): string {
   try {
@@ -145,20 +140,21 @@ function ownerOfAgentWorktree(dir: string): string | null {
   return existsSync(join(repo, '.git')) ? realRoot(repo) : null;
 }
 
-export function findGitRoot(cwd: string): string {
+/** Walk to the nearest .git directory or worktree file, without starting a process per path. */
+function repositoryRoot(cwd: string): string | null {
   let dir = resolve(cwd);
   const owner = ownerOfAgentWorktree(dir);
   if (owner) return owner;
   for (;;) {
     if (existsSync(join(dir, '.git'))) return realRoot(dir);
     const parent = dirname(dir);
-    if (parent === dir) return cwd;
+    if (parent === dir) return null;
     dir = parent;
   }
 }
 
-async function gitRoot(cwd: string): Promise<string> {
-  return findGitRoot(cwd);
+export function findGitRoot(cwd: string): string {
+  return repositoryRoot(cwd) ?? cwd;
 }
 
 async function gitRemotePattern(folder: string): Promise<string[]> {
@@ -247,7 +243,7 @@ export function createSignalSource(options: SignalOptions = {}): SignalSource {
   const now = options.now ?? Date.now;
   const home = process.env.SWITCHYARD_CLAUDE_HOME || join(homedir(), '.claude');
   const claudeDir = options.claudeDir ?? join(home, 'projects');
-  const roots = new TtlCache<string>(now);
+  const roots = new TtlCache<string | null>(now);
   const patterns = new TtlCache<readonly string[]>(now);
   const ports = new TtlCache<ReadonlyMap<number, string>>(now);
   const titles = new TtlCache<ReadonlyMap<string, string>>(now);
@@ -255,7 +251,10 @@ export function createSignalSource(options: SignalOptions = {}): SignalSource {
   const readTitles = createSessionTitleReader(claudeDir);
 
   return {
-    folderRoot: (cwd) => roots.get(cwd, () => gitRoot(cwd)),
+    folderRoot: async (path, sessionFolder) => {
+      const root = await roots.get(path, async () => repositoryRoot(path));
+      return root ?? (sessionFolder && insideFolder(path, sessionFolder) ? sessionFolder : path);
+    },
     patterns: (folder) =>
       patterns.get(folder, async () => {
         // Saved contexts outlive their folders. Check again when the cache expires.
