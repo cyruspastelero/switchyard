@@ -143,11 +143,11 @@ export class ContextsService {
   }
 
   private async doRefresh(count: number | null): Promise<void> {
-    const agents = [...this.deps.listAgents()]
-      .filter((a) => a.cwd && isMainAgent(a.agent_id))
+    const cutoff = this.now() - (this.deps.autoContextWindowMs ?? 12 * 3600_000);
+    const agents = this.deps.listAgents()
+      .filter((a) => a.cwd && isMainAgent(a.agent_id) && (a.status !== 'disconnected' || Date.parse(a.last_seen_at) >= cutoff))
       .sort((a, b) => a.first_seen_at.localeCompare(b.first_seen_at));
-    const windowMs = this.deps.autoContextWindowMs ?? 12 * 3600_000;
-    const recent = agents.map((a) => this.now() - Date.parse(a.last_seen_at) <= windowMs);
+    const recent = agents.map((a) => Date.parse(a.last_seen_at) >= cutoff);
     const roots = await Promise.all(agents.map((a, i) => (recent[i] ? this.workFolder(a) : this.signals.folderRoot(a.cwd as string))));
     const agentFolder = new Map(agents.map((a, i) => [a.id, roots[i]]));
     // Agents are oldest first. The last session for each folder decides whether to recreate it.

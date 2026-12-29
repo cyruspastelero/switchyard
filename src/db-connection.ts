@@ -173,6 +173,11 @@ function openDatabase(): Db {
       timestamp       TEXT
     );
 
+    -- SQLite stores the integer primary key after each indexed value, so newest-first reads can walk backwards.
+    CREATE INDEX IF NOT EXISTS events_by_session ON events(session_id);
+    CREATE INDEX IF NOT EXISTS events_by_agent ON events(agent_id);
+    CREATE INDEX IF NOT EXISTS events_by_time ON events(timestamp);
+
     CREATE TABLE IF NOT EXISTS instructions (
       id              INTEGER PRIMARY KEY AUTOINCREMENT,
       target_agent_id TEXT NOT NULL,

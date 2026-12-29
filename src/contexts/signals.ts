@@ -258,6 +258,8 @@ export function createSignalSource(options: SignalOptions = {}): SignalSource {
     folderRoot: (cwd) => roots.get(cwd, () => gitRoot(cwd)),
     patterns: (folder) =>
       patterns.get(folder, async () => {
+        // Saved contexts outlive their folders. Check again when the cache expires.
+        if (!existsSync(folder)) return [];
         const byPort = await ports.get('all', listeningPortsByFolder);
         const remote = await gitRemotePattern(folder);
         return [...remote, ...filePatterns(folder), ...portPatterns(folder, byPort)];
