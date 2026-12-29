@@ -58,7 +58,8 @@ interface UsageStats {
 }
 
 // All queries accept a @since param so every stat is scoped to the same window.
-// For "all time" we pass a very old date.
+// For "all time" we pass a very old date. Grouping by agent or session can make SQLite walk the
+// entire history in ID order. Keep those queries on the time range index that covers all usage fields.
 
 const stmtToolUsageFiltered = db.prepare(`
   SELECT tool_name, COUNT(*) AS count
@@ -71,7 +72,7 @@ const stmtToolUsageFiltered = db.prepare(`
 
 const stmtAgentUsageFiltered = db.prepare(`
   SELECT agent_id, COUNT(*) AS count
-  FROM events
+  FROM events INDEXED BY events_for_usage
   WHERE agent_id IS NOT NULL AND timestamp >= @since
   GROUP BY agent_id
   ORDER BY count DESC
@@ -87,7 +88,7 @@ const stmtHourlyActivity = db.prepare(`
 `);
 
 const stmtTotalSessionsFiltered = db.prepare(`
-  SELECT COUNT(DISTINCT session_id) AS total FROM events
+  SELECT COUNT(DISTINCT session_id) AS total FROM events INDEXED BY events_for_usage
   WHERE session_id IS NOT NULL AND timestamp >= @since
 `);
 
@@ -97,7 +98,7 @@ const stmtUniqueToolsFiltered = db.prepare(`
 `);
 
 const stmtUniqueAgentsFiltered = db.prepare(`
-  SELECT COUNT(DISTINCT agent_id) AS total FROM events
+  SELECT COUNT(DISTINCT agent_id) AS total FROM events INDEXED BY events_for_usage
   WHERE agent_id IS NOT NULL AND timestamp >= @since
 `);
 
@@ -108,7 +109,7 @@ const stmtSessionCostsFiltered = db.prepare(`
     SUM(CASE WHEN ${TOOL_CALL_SQL} THEN 1 ELSE 0 END) AS tool_calls,
     MIN(timestamp) AS first_event,
     MAX(timestamp) AS last_event
-  FROM events
+  FROM events INDEXED BY events_for_usage
   WHERE session_id IS NOT NULL AND timestamp >= @since
   GROUP BY session_id
   ORDER BY MAX(timestamp) DESC

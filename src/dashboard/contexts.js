@@ -768,6 +768,8 @@
       load();
       // Fallback for missed WebSocket messages.
       pollTimer = setInterval(function () { if (!document.hidden && !isEditing()) load(); }, 30000);
+    } else {
+      fetchUsage();
     }
   }
 

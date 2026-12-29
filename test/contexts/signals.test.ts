@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { mock } from 'node:test';
 import { createSignalSource, parseCwds, parseListeningPorts, parseRemoteUrl } from '../../src/contexts/signals.ts';
 
 describe('parsers', () => {
@@ -52,6 +53,15 @@ describe('createSignalSource', () => {
     expect(found).toContain('github.com/acme/proj');
     expect(found).toContain('vercel.com/*/proj-web');
     expect(found).toContain('supabase.com/dashboard/project/abcdef123');
+  });
+  it('a_removed_project_folder_has_no_signals_or_recurring_git_warnings', async () => {
+    const warning = mock.method(console, 'warn', () => {});
+    try {
+      expect(await createSignalSource().patterns(join(dir, 'removed'))).toEqual([]);
+      expect(warning.mock.callCount()).toBe(0);
+    } finally {
+      warning.mock.restore();
+    }
   });
   it('other_names_of_a_project_come_from_its_package_vercel_and_supabase_config', async () => {
     writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: '@acme/proj-cli' }));

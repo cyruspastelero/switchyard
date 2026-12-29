@@ -63,6 +63,46 @@ describe('reading the timeline', () => {
 });
 
 describe('scoped usage', () => {
+  it('shows_call_counts_while_one_shared_transcript_read_is_still_pending', async () => {
+    const views: unknown[] = [];
+    const source = usage.slice(usage.indexOf('var tokenData'), usage.indexOf('function formatCost'));
+    let finish: () => void = () => {};
+    const waiting = new Promise<void>((resolve) => { finish = resolve; });
+    let scans = 0;
+    const load = runInNewContext(source + '\nfunction renderUsage() { views.push([usageData.totalToolCalls, tokenData?.totalTokens]); }\nfetchUsage;', {
+      state: { selectedAgentId: '' }, views, usageData: null, usagePeriodHours: 24,
+      document: { body: { classList: { contains: () => false } } },
+      fetch: async (url: string) => {
+        const tokens = url.startsWith('/api/tokens');
+        if (tokens) { scans++; await waiting; }
+        return { ok: true, json: async () => tokens ? { totalTokens: 42 } : { totalToolCalls: 6 } };
+      },
+    });
+    const first = load();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(views).toEqual([[6, undefined]]);
+    const refresh = load();
+    finish();
+    await Promise.all([first, refresh]);
+    expect(scans).toBe(1);
+    expect(views.at(-1)).toEqual([6, 42]);
+  });
+
+  it('organizing_windows_does_not_start_background_history_or_transcript_scans', async () => {
+    const requests: string[] = [];
+    const source = usage.slice(usage.indexOf('var tokenData'), usage.indexOf('function formatCost'));
+    const load = runInNewContext(source + '\nfunction renderUsage() {}\nfetchUsage;', {
+      document: { body: { classList: { contains: (name: string) => name === 'view-contexts' } } },
+      state: { selectedAgentId: '' }, usagePeriodHours: 24,
+      fetch: async (url: string) => {
+        requests.push(url);
+        return { ok: true, json: async () => ({}) };
+      },
+    });
+    await load();
+    expect(requests).toEqual([]);
+  });
+
   it('a_late_global_response_cannot_replace_a_selected_agents_usage', async () => {
     const state = { selectedAgentId: '' };
     const requests: string[] = [];
@@ -72,6 +112,7 @@ describe('scoped usage', () => {
     const waiting = new Promise<void>((resolve) => { finish = resolve; });
     const load = runInNewContext(source + '\nfunction renderUsage() { views.push([usageData.totalToolCalls, tokenData]); }\nfetchUsage;', {
       state, views, usageData: null, usagePeriodHours: 24, showToast() {},
+      document: { body: { classList: { contains: () => false } } },
       fetch: async (url: string) => {
         requests.push(url);
         const scoped = url.includes('&agent=');

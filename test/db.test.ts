@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from './support/harness.ts';
 import { setupTestDb, teardownTestDb } from './helpers.ts';
+import { TOOL_CALL_SQL } from '../src/tool-calls.ts';
 
 // Set up temp DB BEFORE importing db module
 const tmpDir = setupTestDb();
@@ -10,6 +11,16 @@ const db = await import('../src/db.ts');
 afterAll(() => teardownTestDb(tmpDir));
 
 describe('db — events', () => {
+  it.each([
+    ['session', `SELECT tool_input FROM events WHERE session_id = ? AND ${TOOL_CALL_SQL}
+      AND tool_input IS NOT NULL ORDER BY id DESC LIMIT 30`],
+    ['agent', 'SELECT event_type FROM events WHERE agent_id = ? ORDER BY id DESC LIMIT 1'],
+    ['retention', 'DELETE FROM events WHERE timestamp < ?'],
+  ] as const)('%s_lookup_does_not_scan_or_sort_the_entire_event_history', (_name, sql) => {
+    const steps = db.getDb().prepare(`EXPLAIN QUERY PLAN ${sql}`).all('test') as { detail: string }[];
+    expect(steps.filter(({ detail }) => /SCAN events|TEMP B-TREE/.test(detail))).toEqual([]);
+  });
+
   it('inserts and retrieves an event', () => {
     const evt = db.insertEvent({
       agent_id: 'sess:main',
