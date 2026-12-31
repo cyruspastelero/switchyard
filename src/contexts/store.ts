@@ -93,6 +93,12 @@ const SCHEMA = `
     unsorted_at TEXT NOT NULL
   );
 
+  -- When a window stopped being reported. Its rows are removed a week later (see rememberWindows).
+  CREATE TABLE IF NOT EXISTS window_gone (
+    window_key TEXT PRIMARY KEY,
+    gone_at    TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS window_names (
     window_key TEXT PRIMARY KEY,
     name       TEXT NOT NULL,
@@ -156,9 +162,27 @@ export interface Placement {
   readonly name?: NameRow | null;
 }
 
+const WINDOW_TABLES = ['window_assignments', 'window_unsorted', 'window_names'] as const;
+/** "bundle|w<pid>.<window number>": the window server's number, never reused while the app runs. */
+const NUMBERED_KEY = /\|w\d+\.\d+(#\d+)?$/;
+const KEEP_GONE_MS = 7 * 86_400_000;
+
+/** Rows of windows that closed before closing was recorded start their week now. */
+function markUnseenGone(db: Db): void {
+  const at = new Date().toISOString();
+  for (const table of WINDOW_TABLES) {
+    db.prepare(
+      `INSERT OR IGNORE INTO window_gone (window_key, gone_at)
+       SELECT window_key, ? FROM ${table}
+       WHERE window_key NOT IN (SELECT window_key FROM window_last_seen) AND window_key GLOB '*|w[0-9]*.[0-9]*'`,
+    ).run(at);
+  }
+}
+
 export function createContextStore(db: Db) {
   db.exec(SCHEMA);
   migrate(db);
+  markUnseenGone(db);
 
   const q = {
     contexts: db.prepare('SELECT * FROM contexts ORDER BY created_at, rowid'),
@@ -176,7 +200,9 @@ export function createContextStore(db: Db) {
     addRule: db.prepare('INSERT OR REPLACE INTO context_rules (pattern, context_id, source) VALUES (?, ?, ?)'),
     assignments: db.prepare('SELECT window_key, context_id, source, reason FROM window_assignments'),
     setAssignment: db.prepare(
-      `INSERT INTO window_assignments (window_key, context_id, source, assigned_at, reason) VALUES (?, ?, ?, ?, ?)
+      // SELECT ... WHERE EXISTS: a context removed while its windows were being sorted is skipped, not a foreign-key error.
+      `INSERT INTO window_assignments (window_key, context_id, source, assigned_at, reason)
+       SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM contexts WHERE id = ?2)
        ON CONFLICT(window_key) DO UPDATE SET context_id = excluded.context_id, source = excluded.source,
          assigned_at = excluded.assigned_at, reason = excluded.reason`,
     ),
@@ -189,6 +215,10 @@ export function createContextStore(db: Db) {
     seen: db.prepare('SELECT * FROM window_last_seen'),
     saveSeen: db.prepare('INSERT OR REPLACE INTO window_last_seen (window_key, app, bundle_id, pid, title, desktop) VALUES (?, ?, ?, ?, ?, ?)'),
     dropSeen: db.prepare('DELETE FROM window_last_seen WHERE window_key = ?'),
+    markGone: db.prepare('INSERT OR REPLACE INTO window_gone (window_key, gone_at) VALUES (?, ?)'),
+    clearGone: db.prepare('DELETE FROM window_gone WHERE window_key = ?'),
+    pruneGone: [...WINDOW_TABLES, 'window_gone'].map((table) => db.prepare(
+      `DELETE FROM ${table} WHERE window_key IN (SELECT window_key FROM window_gone WHERE gone_at < ?)`)),
     dropName: db.prepare('DELETE FROM window_names WHERE window_key = ?'),
     names: db.prepare('SELECT * FROM window_names'),
     setName: db.prepare(
@@ -351,11 +381,24 @@ export function createContextStore(db: Db) {
     },
 
     /** Replaces the remembered windows in one transaction. */
-    rememberWindows(save: readonly SnapshotWindow[], drop: readonly string[]): void {
+    /**
+     * A window no longer reported is noted with the time, and its assignment, name and unsorted choice are
+     * removed a week later: long enough for a window that was only missing from a snapshot to return.
+     * Only keys made from a window number are removed. A key made from a title returns with its document.
+     */
+    rememberWindows(save: readonly SnapshotWindow[], drop: readonly string[], at = new Date().toISOString()): void {
       if (save.length === 0 && drop.length === 0) return;
       db.transaction(() => {
-        for (const key of drop) q.dropSeen.run(key);
-        for (const w of save) q.saveSeen.run(w.key, w.app, w.bundleId, w.pid, w.title, w.desktop ?? null);
+        for (const key of drop) {
+          q.dropSeen.run(key);
+          if (NUMBERED_KEY.test(key)) q.markGone.run(key, at);
+        }
+        for (const w of save) {
+          q.saveSeen.run(w.key, w.app, w.bundleId, w.pid, w.title, w.desktop ?? null);
+          q.clearGone.run(w.key);
+        }
+        const cutoff = new Date(Date.parse(at) - KEEP_GONE_MS).toISOString();
+        for (const prune of q.pruneGone) prune.run(cutoff);
       });
     },
 
