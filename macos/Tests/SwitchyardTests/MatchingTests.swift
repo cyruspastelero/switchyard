@@ -20,6 +20,15 @@ final class MatchingTests: XCTestCase {
         XCTAssertEqual(WindowMatching.match(ax: axs, browser: bs), ["1": 1, "2": 0])
     }
 
+    func test_a_title_that_is_the_start_of_another_does_not_take_the_other_window() {
+        // Two maximized windows, "Docs" and "Docs - API": "Docs" is inside both titles.
+        let frame = Rect(x: 0, y: 0, width: 800, height: 600)
+        let axs = [ax(0, "Docs - API - Google Chrome", 0), ax(1, "Docs - Google Chrome", 0)]
+        let bs = [BrowserWindowInfo(id: "short", name: nil, activeTitle: "Docs", bounds: frame),
+                  BrowserWindowInfo(id: "long", name: nil, activeTitle: "Docs - API", bounds: frame)]
+        XCTAssertEqual(WindowMatching.match(ax: axs, browser: bs), ["short": 1, "long": 0])
+    }
+
     func test_given_name_matches_when_bounds_are_missing() {
         let axs = [ax(0, "Switchyard - Google Chrome", 0), ax(1, "Other", 50)]
         let bs = [BrowserWindowInfo(id: "9", name: "Switchyard", activeTitle: nil, bounds: nil)]

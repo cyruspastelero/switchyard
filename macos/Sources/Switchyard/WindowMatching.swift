@@ -29,8 +29,9 @@ enum WindowMatching {
             let c = frameCandidates(for: b, in: ax, excluding: used)
             if c.count == 1 { result[b.id] = c[0].index; used.insert(c[0].index) }
         }
-        // Pass 2: several frame candidates (same bounds) or none; use titles.
-        for b in browser where result[b.id] == nil {
+        // Pass 2: several frame candidates (same bounds) or none; use titles. The longest title goes first:
+        // "Docs" is also inside "Docs - API", so the more specific window must claim its own first.
+        for b in browser.filter({ result[$0.id] == nil }).sorted(by: { titleLength($0) > titleLength($1) }) {
             var pool = frameCandidates(for: b, in: ax, excluding: used)
             if pool.isEmpty { pool = ax.filter { !used.contains($0.index) } }
             if let pick = pool.first(where: { titleMatches($0.title, b) }) {
@@ -43,6 +44,10 @@ enum WindowMatching {
         let leftAX = ax.filter { !used.contains($0.index) }
         if leftBrowser.count == 1, leftAX.count == 1 { result[leftBrowser[0].id] = leftAX[0].index }
         return result
+    }
+
+    private static func titleLength(_ b: BrowserWindowInfo) -> Int {
+        [b.name, b.activeTitle].compactMap { $0?.count }.max() ?? 0
     }
 
     static func titleMatches(_ axTitle: String, _ b: BrowserWindowInfo) -> Bool {
