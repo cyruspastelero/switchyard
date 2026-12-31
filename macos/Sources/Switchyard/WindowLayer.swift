@@ -66,6 +66,8 @@ struct ShowTiming {
 actor WindowLayer {
     private let browsers = BrowserCache()
     private var slowApps = SlowApps()
+    /// Records a previous run saved whose windows have not been seen yet in this one.
+    private var stranded: [HiddenRecord] = []
     /// Last answer of each app, reused while the app is being skipped for answering slowly.
     private var lastRaws: [pid_t: [RawWindow]] = [:]
     private var recovered = false
@@ -100,14 +102,16 @@ actor WindowLayer {
         let asked = apps.filter { !slowApps.shouldSkip($0.pid, now: now) }
         let scan = await Task.detached(priority: .userInitiated) { WindowLayer.scan(asked) }.value
         await findOnOtherDesktops(apps: apps, listed: scan.raws.values.flatMap { $0 })
+        if !stranded.isEmpty { await recover(scan.raws.values.flatMap { $0 }, runningPids: Set(apps.map(\.pid)), strays: false) }
         // No await below this line, so two refreshes cannot interleave their bookkeeping.
         for app in asked {
             let seconds = scan.seconds[app.pid] ?? 0
-            if let wait = slowApps.record(pid: app.pid, seconds: seconds, now: Date()) {
+            let listed = scan.raws[app.pid] ?? []
+            let wait = slowApps.record(pid: app.pid, seconds: seconds, now: Date())
+            if let wait {
                 Log.windows.notice("\(app.bundleId, privacy: .public) took \(Int(seconds * 1000), privacy: .public) ms to list its windows; not asking it for \(Int(wait), privacy: .public) s")
-            } else {
-                lastRaws[app.pid] = scan.raws[app.pid] ?? []
             }
+            if SlowApps.storesListing(count: listed.count, slow: wait != nil) { lastRaws[app.pid] = listed }
         }
         let livePids = Set(apps.map(\.pid))
         slowApps.keep(only: livePids)
@@ -326,18 +330,28 @@ actor WindowLayer {
 
     /// Bring back windows a previous run left off-screen. Windows this run has hidden are left alone.
     private func recoverStranded() async {
-        let screens = await MainActor.run { currentScreenFrames() }
-        let records = store.load()
+        stranded = store.load()
         let apps = await regularApps()
-        let raws = WindowLayer.scan(apps).raws.values.flatMap { $0 }
+        await recover(WindowLayer.scan(apps).raws.values.flatMap { $0 }, runningPids: Set(apps.map(\.pid)), strays: true)
+    }
+
+    /// Restores the parked windows among `raws`. Saved records with no window yet (another desktop, a busy app)
+    /// stay in `stranded` and on disk, and are tried again on later refreshes. `strays` also brings back parked
+    /// windows with no record (launch only: later, an unrecorded window off-screen is not ours to move).
+    private func recover(_ raws: [RawWindow], runningPids: Set<Int32>, strays: Bool) async {
+        let screens = await MainActor.run { currentScreenFrames() }
         var restored = 0
         for raw in raws where hidden[raw.id] == nil && FrameMath.isParked(origin: (raw.frame.x, raw.frame.y), screens: screens) {
-            let match = records.first { $0.pid == raw.pid && $0.title == raw.title }
+            let key = WindowKeys.make(bundleId: raw.bundleId, pid: raw.pid, windowNumber: raw.windowNumber,
+                                      title: raw.title, document: raw.document, taken: [])
+            let match = HiddenRecords.index(for: key, pid: raw.pid, title: raw.title, in: stranded).map { stranded.remove(at: $0) }
+            guard match != nil || strays else { continue }
             let target = match?.frame ?? Rect(x: 80, y: 80, width: raw.frame.width, height: raw.frame.height)
             let moved = move(raw.id.element, to: FrameMath.restorableFrame(target, screens: screens), resize: match != nil)
             if moved { restored += 1 }
             else if let match { hidden[raw.id] = match }
         }
+        stranded = HiddenRecords.unrecovered(stranded, runningPids: runningPids)
         persist()
         if restored > 0 { Log.windows.notice("recovered \(restored, privacy: .public) stranded windows") }
     }
@@ -379,7 +393,7 @@ actor WindowLayer {
         return moved
     }
 
-    private func persist() { store.save(Array(hidden.values)) }
+    private func persist() { store.save(Array(hidden.values) + stranded) }
 
     /// Re-reads each window's desktop just before the raise: it may have moved since the last refresh.
     private func onActiveDesktop(_ wins: [ManagedWindow], target: Int?) -> [ManagedWindow] {

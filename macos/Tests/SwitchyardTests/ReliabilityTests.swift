@@ -45,6 +45,35 @@ final class ReliabilityTests: XCTestCase {
         XCTAssertEqual(Set(kept.keys), ["here", "otherSpace"])
     }
 
+    func test_a_stranded_window_is_matched_by_its_key_even_after_it_retitled_itself() {
+        let records = [record("b|w1.7", pid: 1), record("b|w1.9", pid: 1)]
+        XCTAssertEqual(HiddenRecords.index(for: "b|w1.9", pid: 1, title: "a new title", in: records), 1)
+        XCTAssertEqual(HiddenRecords.index(for: "b|w1.50", pid: 1, title: "t", in: records), 0, "title is the fallback")
+        XCTAssertNil(HiddenRecords.index(for: "b|w2.1", pid: 2, title: "other", in: records))
+    }
+
+    func test_a_saved_window_not_found_at_launch_is_kept_while_its_app_runs() {
+        let records = [record("otherDesktop", pid: 2), record("quitApp", pid: 3)]
+        XCTAssertEqual(HiddenRecords.unrecovered(records, runningPids: [1, 2]).map(\.key), ["otherDesktop"])
+    }
+
+    func test_a_slow_app_still_updates_its_window_list_unless_it_answered_nothing() {
+        XCTAssertTrue(SlowApps.storesListing(count: 12, slow: true))
+        XCTAssertFalse(SlowApps.storesListing(count: 0, slow: true), "a timeout must not erase the last list")
+        XCTAssertTrue(SlowApps.storesListing(count: 0, slow: false), "an app that answers in time with no windows has none")
+    }
+
+    func test_a_tidy_skipped_on_arrival_is_still_owed() {
+        XCTAssertTrue(Tidier.staysPending(TidyOutcome(skipped: "skipped, a mouse button is held")))
+        XCTAssertFalse(Tidier.staysPending(TidyOutcome(laidOut: 3)))
+    }
+
+    func test_a_tab_pulled_from_a_window_with_a_twin_title_counts_as_moved() {
+        XCTAssertTrue(TerminalTabs.pulledOut(barsBefore: 1, barsAfter: 1, sourceBefore: 3, sourceAfter: 2))
+        XCTAssertTrue(TerminalTabs.pulledOut(barsBefore: 2, barsAfter: 1, sourceBefore: 2, sourceAfter: 0))
+        XCTAssertFalse(TerminalTabs.pulledOut(barsBefore: 1, barsAfter: 1, sourceBefore: 3, sourceAfter: 3))
+    }
+
     // MARK: browsers
 
     func test_a_failing_browser_is_asked_less_and_less_often() {

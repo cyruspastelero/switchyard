@@ -152,10 +152,14 @@ actor Tidier {
         return (outcome, unread)
     }
 
+    static func staysPending(_ outcome: TidyOutcome) -> Bool { outcome.skipped != nil }
+
     /// A tidy that could not reach another desktop runs once when the owner arrives there.
     func runPending(desktop: Int) async {
         guard let job = pending.removeValue(forKey: desktop) else { return }
-        await tidy(desktop: desktop, keys: job.keys, force: true, slots: job.slots)
+        let outcome = await tidy(desktop: desktop, keys: job.keys, force: true, slots: job.slots)
+        // Skipped on arrival (a mouse button held, a carry running): it still owes this desktop a tidy.
+        if Self.staysPending(outcome), pending[desktop] == nil { pending[desktop] = job }
     }
 
     /// Puts back the frames from before the last tidy of the desktop. Returns how many windows moved.

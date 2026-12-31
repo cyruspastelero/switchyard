@@ -57,8 +57,9 @@ struct TabSplitter {
         }
         try? await Task.sleep(nanoseconds: Self.moveDelay)
         let after = Self.tabBarsHolding(tab.title, pid: pid).count
-        Log.windows.notice("split: tab bars holding the tab went \(before.count, privacy: .public) -> \(after, privacy: .public)")
-        return after < before.count
+        let left = TerminalTabs.titles(of: window).count
+        Log.windows.notice("split: tab bars holding the tab went \(before.count, privacy: .public) -> \(after, privacy: .public); source tabs \(titles.count, privacy: .public) -> \(left, privacy: .public)")
+        return TerminalTabs.pulledOut(barsBefore: before.count, barsAfter: after, sourceBefore: titles.count, sourceAfter: left)
     }
 
     /// Every tab bar of the app (one per window with two or more tabs) that has a tab with this title.

@@ -66,6 +66,18 @@ enum HiddenRecords {
         moved ? nil : record
     }
 
+    /// The saved record for a window found parked after a restart. Its window-server key identifies it; the title
+    /// is only the fallback, because a terminal retitles itself all the time.
+    static func index(for key: String, pid: Int32, title: String, in records: [HiddenRecord]) -> Int? {
+        records.firstIndex { $0.key == key } ?? records.firstIndex { $0.pid == pid && $0.title == title }
+    }
+
+    /// Records whose windows were not found (on another desktop, or their app was busy) stay saved while the app
+    /// runs, so the windows can still be brought back when they show up.
+    static func unrecovered(_ records: [HiddenRecord], runningPids: Set<Int32>) -> [HiddenRecord] {
+        records.filter { runningPids.contains($0.pid) }
+    }
+
     /// A hidden window that is not listed right now may sit on another macOS desktop, or its app may be busy.
     /// Forget it only when its app has quit; otherwise it could never be brought back.
     static func surviving<K: Hashable>(_ hidden: [K: HiddenRecord], listed: Set<K>, runningPids: Set<Int32>) -> [K: HiddenRecord] {
