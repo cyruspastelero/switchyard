@@ -138,6 +138,28 @@ function toolResult(input, eventType) {
   return result;
 }
 
+const MAX_FIELD_CHARS = 2000;
+const lines = (text) => text.split('\n').length;
+
+/**
+ * The tool input as sent: file contents and edit text become line counts (the server stores only those),
+ * and long values are cut. Without this a large Write exceeds the server's 1 MB body limit and the whole
+ * event is dropped; it also keeps file contents from leaving this process.
+ */
+function slimToolInput(input) {
+  if (typeof input === 'string') return input.slice(0, MAX_FIELD_CHARS);
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const slim = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (key === 'old_string' && typeof value === 'string') slim.removed_lines = lines(value);
+    else if ((key === 'new_string' || key === 'content') && typeof value === 'string') slim.added_lines = lines(value);
+    else if (typeof value === 'string') slim[key] = value.slice(0, MAX_FIELD_CHARS);
+    else if (value === null || typeof value !== 'object') slim[key] = value;
+    else if (JSON.stringify(value).length <= MAX_FIELD_CHARS) slim[key] = value;
+  }
+  return slim;
+}
+
 async function main() {
   // 1. Read JSON from stdin
   let stdinData = {};
@@ -162,7 +184,7 @@ async function main() {
 
   // 4. Build the event payload. A Notification has no tool input; its message and type are kept there
   //    so the server can tell a permission prompt from the "waiting for your input" idle reminder.
-  let toolInput = stdinData.tool_input || null;
+  let toolInput = stdinData.tool_input ? slimToolInput(stdinData.tool_input) : null;
   if (!toolInput && eventType === 'Notification' && (stdinData.message || stdinData.notification_type)) {
     toolInput = {
       message: typeof stdinData.message === 'string' ? stdinData.message.slice(0, 500) : null,

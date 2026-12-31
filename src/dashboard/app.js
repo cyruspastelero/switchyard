@@ -83,6 +83,13 @@ function markInstructionDelivered(instr) {
   }
 }
 
+// Delivery is announced once over the socket. While it is down that message can be missed, so "pending" may be wrong.
+function markInstructionsUnconfirmed() {
+  var changed = false;
+  sentInstructions.forEach(function (s) { if (s.status === 'pending') { s.status = 'unconfirmed'; changed = true; } });
+  if (changed) renderInstructionLog();
+}
+
 function renderInstructionLog() {
   var $log = document.getElementById('instruction-log');
   if (!$log) return;
@@ -91,7 +98,7 @@ function renderInstructionLog() {
   if (sentInstructions.length === 0) return;
 
   sentInstructions.forEach(function (instr) {
-    var statusText = instr.status === 'delivered' ? '\u2713 delivered' : '\u25CB pending...';
+    var statusText = instr.status === 'delivered' ? '\u2713 delivered' : instr.status === 'unconfirmed' ? '? not confirmed' : '\u25CB pending...';
     var statusClass = 'instr-status ' + instr.status;
 
     var row = createEl('div', { className: 'instr-log-row' }, [

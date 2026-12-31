@@ -278,7 +278,7 @@ export class ContextsService {
     });
     for (const key of drop) this.lastSeen.delete(key);
     for (const w of snapshot.windows) this.lastSeen.set(w.key, w);
-    this.store.rememberWindows(save, drop);
+    this.store.rememberWindows(save, drop, new Date(this.now()).toISOString());
   }
 
   async applySnapshot(snapshot: Snapshot): Promise<void> {
