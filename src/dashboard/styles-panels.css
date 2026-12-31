@@ -324,6 +324,11 @@
   color: var(--warning);
 }
 
+.instr-status.unconfirmed {
+  color: var(--text-secondary);
+  width: 110px;
+}
+
 .instr-status.delivered {
   color: var(--success);
 }

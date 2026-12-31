@@ -271,7 +271,7 @@
       return;
     }
     st.dirty = false;
-    var focusKey = $body.contains(document.activeElement) ? document.activeElement.getAttribute('data-fk') : null;
+    var focusKey = $view.contains(document.activeElement) ? document.activeElement.getAttribute('data-fk') : null; // the notice's Undo too
     var scroll = $body.scrollTop;
     var strip = $body.querySelector('.ctx-desk-grid');
     var left = strip ? strip.scrollLeft : 0;
@@ -292,10 +292,8 @@
     $body.scrollTop = scroll;
     var nextStrip = $body.querySelector('.ctx-desk-grid');
     if (nextStrip && left) nextStrip.scrollLeft = left;
-    if (focusKey) {
-      var again = $body.querySelector('[data-fk="' + CSS.escape(focusKey) + '"]');
-      if (again && !again.disabled) again.focus({ preventScroll: true });
-    }
+    var again = focusKey && $view.querySelector('[data-fk="' + CSS.escape(focusKey) + '"]');
+    if (again && !again.disabled) again.focus({ preventScroll: true });
   }
 
   // editing(on) holds re-renders while a window is dragged, the way an open picker does.

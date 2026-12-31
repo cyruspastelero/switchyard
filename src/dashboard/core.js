@@ -500,6 +500,7 @@ function connectWebSocket() {
   ws.onclose = function (e) {
     state.connected = false;
     renderConnectionStatus();
+    if (typeof markInstructionsUnconfirmed === 'function') markInstructionsUnconfirmed();
     if (e.code === 1008) { window.location.href = '/login'; return; }
     // A failed handshake can mean an expired session or an offline server. Only a 401 means sign in.
     wsFailCount++;

@@ -36,6 +36,23 @@ describe('phone tabs', () => {
   });
 });
 
+describe('sent instructions', () => {
+  it('a_pending_one_is_marked_unconfirmed_when_the_connection_drops_and_can_still_be_delivered', () => {
+    const source = app.slice(app.indexOf('var sentInstructions = []'), app.indexOf('function renderInstructionLog('));
+    const log = runInNewContext(source + `
+      trackInstruction({ id: 1, message: 'a', target_agent_id: 's:main' });
+      trackInstruction({ id: 2, message: 'b', target_agent_id: 's:main' });
+      markInstructionDelivered({ id: 1 });
+      markInstructionsUnconfirmed(); // the delivery message for 2 may be lost while offline
+      var offline = sentInstructions.map(function (s) { return s.id + ':' + s.status; });
+      markInstructionDelivered({ id: 2 });
+      ({ offline: offline, later: sentInstructions.map(function (s) { return s.id + ':' + s.status; }) });`,
+      { renderInstructionLog() {}, showToast() {} }) as { offline: string[]; later: string[] };
+    expect([...log.offline]).toEqual(['2:unconfirmed', '1:delivered']);
+    expect([...log.later]).toEqual(['2:delivered', '1:delivered']);
+  });
+});
+
 describe('security scan', () => {
   function scanner() {
     const count = { textContent: '' };
@@ -78,6 +95,25 @@ describe('context action notices', () => {
     }) as (key: string, fn: () => unknown) => Promise<void>;
     await Promise.all([act('tidy', () => ({})), act('move:1', () => ({ followUp: { label: 'Undo' } }))]);
     expect(live.size).toBe(1);
+  });
+
+  it('keyboard_focus_on_undo_survives_a_refresh_of_the_panel', () => {
+    // The notice (Undo, Go) sits in #contexts-feedback, beside #contexts-body: focus is tracked across the whole view.
+    const render = contexts.slice(contexts.indexOf('  function render() {'), contexts.indexOf('// editing(on) holds re-renders'));
+    const focused = { getAttribute: () => 'followup' };
+    let refocused = '';
+    const body = { firstChild: null, scrollTop: 0, querySelector: () => null, replaceChildren() {}, contains: () => false };
+    const view = {
+      classList: { contains: () => true }, contains: (el: unknown) => el === focused,
+      querySelector: (selector: string) => ({ disabled: false, focus: () => { refocused = selector; } }),
+    };
+    runInNewContext(render + '\nrender();', {
+      $view: view, $body: body, st: { loaded: true, dirty: false, data: null, error: '', actionError: '' },
+      document: { activeElement: focused, createDocumentFragment: () => ({ appendChild() {} }) },
+      CSS: { escape: (s: string) => s }, organizer: null, feedback() {}, logic: { noDataNote: () => '' },
+      h: () => ({}), button: () => ({}), load() {},
+    });
+    expect(refocused).toBe('[data-fk="followup"]');
   });
 
   it('ending_a_drag_keeps_an_open_rename_form', () => {
