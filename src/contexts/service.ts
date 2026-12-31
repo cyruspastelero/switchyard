@@ -565,9 +565,9 @@ export class ContextsService {
     );
   }
 
+  private readonly findWindow = (key: string): SnapshotWindow | null => { this.requireApp(); return this.snapshot?.windows.find((w) => w.key === key) ?? null; };
   private requireWindow(key: string): SnapshotWindow {
-    this.requireApp();
-    const win = this.snapshot?.windows.find((w) => w.key === key);
+    const win = this.findWindow(key);
     if (!win) throw new ContextsError(404, 'Window not found. It may have closed.');
     return win;
   }
@@ -743,7 +743,7 @@ export class ContextsService {
   }
 
   undoMove(undoId: string) {
-    const moves = this.windowMoves.undo(undoId, (key) => this.requireWindow(key), this.now());
+    const moves = this.windowMoves.undo(undoId, this.findWindow, this.now());
     this.afterMove(moves, 'undo');
     return { moving: moves.length > 0 };
   }

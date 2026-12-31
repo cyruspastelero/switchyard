@@ -26,6 +26,8 @@ export interface NameRow {
   readonly window_key: string;
   readonly name: string;
   readonly set_by: NameSetBy;
+  /** The name the window showed when this one was requested; the browser can report it for a while yet. */
+  readonly replaced: string | null;
 }
 
 export interface ParkedRow {
@@ -94,7 +96,8 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS window_names (
     window_key TEXT PRIMARY KEY,
     name       TEXT NOT NULL,
-    set_by     TEXT NOT NULL CHECK (set_by IN ('owner','switchyard'))
+    set_by     TEXT NOT NULL CHECK (set_by IN ('owner','switchyard')),
+    replaced   TEXT
   );
 
   -- Last report of each window, so a card still lists windows on other desktops after a restart. No tab URLs.
@@ -135,6 +138,8 @@ function migrate(db: Db): void {
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_contexts_extended ON contexts(extended_desktop) WHERE extended_desktop IS NOT NULL');
   const columns = db.prepare('PRAGMA table_info(window_assignments)').all() as { name: string }[];
   if (!columns.some((c) => c.name === 'reason')) db.exec('ALTER TABLE window_assignments ADD COLUMN reason TEXT');
+  const names = db.prepare('PRAGMA table_info(window_names)').all() as { name: string }[];
+  if (!names.some((c) => c.name === 'replaced')) db.exec('ALTER TABLE window_names ADD COLUMN replaced TEXT');
 }
 
 export interface Assignment {
@@ -187,8 +192,9 @@ export function createContextStore(db: Db) {
     dropName: db.prepare('DELETE FROM window_names WHERE window_key = ?'),
     names: db.prepare('SELECT * FROM window_names'),
     setName: db.prepare(
-      `INSERT INTO window_names (window_key, name, set_by) VALUES (?, ?, ?)
-       ON CONFLICT(window_key) DO UPDATE SET name = excluded.name, set_by = excluded.set_by`,
+      `INSERT INTO window_names (window_key, name, set_by, replaced) VALUES (?, ?, ?, ?)
+       ON CONFLICT(window_key) DO UPDATE SET name = excluded.name, set_by = excluded.set_by,
+         replaced = COALESCE(excluded.replaced, window_names.name)`,
     ),
     parked: db.prepare('SELECT * FROM parked_windows WHERE context_id = ? ORDER BY id'),
     parkedCount: db.prepare('SELECT context_id, COUNT(*) AS n FROM parked_windows GROUP BY context_id'),
@@ -284,7 +290,7 @@ export function createContextStore(db: Db) {
           if (unsorted) q.markUnsorted.run(key, at);
           else q.clearUnsorted.run(key);
           if (name === null) q.dropName.run(key);
-          else if (name) q.setName.run(key, name.name, name.set_by);
+          else if (name) q.setName.run(key, name.name, name.set_by, null);
         }
         for (const [pattern, id] of rules) {
           q.dropRule.run(pattern);
@@ -332,8 +338,8 @@ export function createContextStore(db: Db) {
       return new Map((q.names.all() as NameRow[]).map((r) => [r.window_key, r]));
     },
 
-    setName(windowKey: string, name: string, setBy: NameSetBy): void {
-      q.setName.run(windowKey, name, setBy);
+    setName(windowKey: string, name: string, setBy: NameSetBy, replaced: string | null = null): void {
+      q.setName.run(windowKey, name, setBy, replaced);
     },
 
     /** Windows as last reported, without their tabs. */

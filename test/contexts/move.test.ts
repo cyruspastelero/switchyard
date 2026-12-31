@@ -134,3 +134,48 @@ it('a_live_project_rule_is_never_overwritten_by_one_manual_exception', async () 
   expect(svc.store.getAssignments().get(chrome.key)?.contextId).toBe(other.id);
   expect(svc.store.getAssignments().get('next')?.contextId).toBe(work.id);
 });
+
+describe('window names after a move', () => {
+  const named = (name: string | null) => ({ ...snapshot, windows: [term('alpha', 1), term('zsh', 4), { ...chrome, browser: { ...chrome.browser!, name } }] });
+  const nameOf = () => db.prepare("SELECT name, set_by FROM window_names WHERE window_key = 'notes'").get() as { name: string; set_by: string };
+
+  it('the_old_name_still_showing_after_a_move_is_not_taken_for_the_owners_name', async () => {
+    const { svc, alpha, beta } = await setup();
+    svc.moveWindows(['notes'], alpha.id);
+    await svc.applySnapshot(named('alpha'));
+    svc.moveWindows(['notes'], beta.id);
+    // The browser has not applied the new name yet (the app serves browser data from a cache).
+    await svc.applySnapshot(named('alpha'));
+    expect({ ...nameOf() }).toEqual({ name: 'beta', set_by: 'switchyard' });
+    await svc.applySnapshot(named('beta'));
+    expect({ ...nameOf() }).toEqual({ name: 'beta', set_by: 'switchyard' });
+  });
+
+  it('a_name_the_owner_types_is_still_kept', async () => {
+    const { svc, alpha } = await setup();
+    svc.moveWindows(['notes'], alpha.id);
+    await svc.applySnapshot(named('alpha'));
+    await svc.applySnapshot(named('reading list'));
+    expect({ ...nameOf() }).toEqual({ name: 'reading list', set_by: 'owner' });
+  });
+
+  it('a_window_that_arrives_already_named_after_its_context_can_be_renamed_on_the_next_move', async () => {
+    const { svc, alpha, beta } = await setup();
+    await svc.applySnapshot(named('alpha')); // restored with the name from an earlier run; no record yet
+    svc.moveWindows(['notes'], alpha.id);
+    const before = svc.commands.lastSeq;
+    svc.moveWindows(['notes'], beta.id);
+    expect(svc.commands.since(before).some((c) => c.type === 'nameWindow' && c.name === 'beta')).toBe(true);
+  });
+});
+
+describe('undo after a window closed', () => {
+  it('restores_the_windows_that_are_still_open', async () => {
+    const { svc, beta } = await setup();
+    const move = svc.moveWindows(['alpha', 'zsh'], beta.id);
+    await svc.applySnapshot({ ...snapshot, windows: [term('alpha', 2), chrome] });
+    expect(() => svc.undoMove(move.undoId)).not.toThrow();
+    const view = await svc.view();
+    expect(view.contexts.find((c) => c.id === beta.id)?.windows.map((w) => w.key) ?? []).not.toContain('alpha');
+  });
+});
