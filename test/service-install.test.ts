@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from './support/harne
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildServicePlist, installService, uninstallService, SERVICE_LABEL, type ServiceOptions } from '../src/service-install.ts';
+import { buildServicePlist, serviceEnvironment, installService, uninstallService, SERVICE_LABEL, type ServiceOptions } from '../src/service-install.ts';
 
 let dir: string;
 let calls: string[][];
@@ -39,6 +39,18 @@ describe('server LaunchAgent', () => {
     expect(plist).toContain(`<key>StandardOutPath</key><string>${opts.logPath}</string>`);
     expect(plist).toContain(`<key>StandardErrorPath</key><string>${opts.logPath}</string>`);
     expect(plist).toContain('<string>--local</string>');
+  });
+
+  it('plist_carries_the_data_folder_and_settings_the_install_was_run_with', () => {
+    const plist = buildServicePlist({ ...opts, environment: { SWITCHYARD_DATA_DIR: '/data & more', SWITCHYARD_EVENT_RETENTION_DAYS: '7' } });
+    expect(plist).toContain('<key>SWITCHYARD_DATA_DIR</key><string>/data &amp; more</string>');
+    expect(plist).toContain('<key>SWITCHYARD_EVENT_RETENTION_DAYS</key><string>7</string>');
+    expect(plist).toContain('<key>PATH</key><string>/usr/bin:/bin</string>');
+  });
+
+  it('only_switchyard_settings_are_copied_from_the_shell', () => {
+    expect(serviceEnvironment({ SWITCHYARD_DATA_DIR: '/x', SWITCHYARD_CLAUDE_HOME: '', HOME: '/h', NODE_OPTIONS: '--inspect', SWITCHYARD_SIGN_IDENTITY: 'abc' }))
+      .toEqual({ SWITCHYARD_DATA_DIR: '/x' });
   });
 
   it('plist_escapes_xml_in_paths', () => {

@@ -220,6 +220,15 @@ describe('frames', () => {
     await c.closed;
     expect(closeCode(c.bytes())).toBe(CLOSE.tooBig);
   });
+
+  it('refuses_a_message_made_of_endless_empty_fragments', async () => {
+    const c = await open(PORT);
+    c.socket.on('error', () => {});
+    c.socket.write(frame(0x1, 'a', { fin: false }));
+    c.socket.write(Buffer.concat(Array.from({ length: 5000 }, () => frame(0x0, '', { fin: false }))));
+    await c.closed;
+    expect(closeCode(c.bytes())).toBe(CLOSE.tooBig);
+  });
 });
 
 describe('dashboard socket', () => {

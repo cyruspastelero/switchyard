@@ -50,13 +50,16 @@ describe('secret redaction', () => {
     ['a password in a url', 'postgres://admin:hunter2secret@db.internal:5432/app'],
     ['an env assignment', 'DATABASE_PASSWORD=correct-horse-battery'],
     ['a json secret', '{"client_secret": "s3cr3t-value-123456"}'],
+    ['a password passed as a flag value', 'mysql --password hunter22secret -h db'],
+    ['a token passed as a flag value', 'tool --api-key abcd1234efgh5678 run'],
+    ['a curl user and password', 'curl -u admin:hunter22secret https://example.test'],
     ['a token in a query string', 'https://example.test/hook?access_token=abcdef0123456789'],
     ['a private key', fake('-----BEGIN RSA PRIVATE', ' KEY-----\nMIIEowIBAAKCAQEA7\n-----END RSA PRIVATE KEY-----')],
   ];
 
   it.each(secrets)('removes_%s', (_name, secret) => {
     const { text, found } = redactSecrets(`before ${secret} after`);
-    const value = secret.includes('hunter2secret') ? 'hunter2secret' : secret.split(/[=: "@]/).filter((part) => part.length >= 8).pop() ?? secret;
+    const value = secret.includes('hunter2secret') ? 'hunter2secret' : secret.includes('hunter22secret') ? 'hunter22secret' : secret.includes('abcd1234efgh5678') ? 'abcd1234efgh5678' : secret.split(/[=: "@]/).filter((part) => part.length >= 8).pop() ?? secret;
     expect(text).not.toContain(value);
     expect(text).toContain('[REDACTED');
     expect(text).toMatch(/^before /);
@@ -66,6 +69,12 @@ describe('secret redaction', () => {
   it('leaves_ordinary_text_alone', () => {
     const plain = 'git commit -m "fix: token count in src/auth/login.ts" && npm test -- --watch=false';
     expect(redactSecrets(plain)).toEqual({ text: plain, found: [] });
+  });
+
+  it('leaves_flags_that_only_look_like_credentials_alone', () => {
+    for (const plain of ['git push -u origin main', 'gh auth token --hostname github.com', 'npm run build --token-file ./t.txt', 'docker run -u 1000:1000 image']) {
+      expect(redactSecrets(plain)).toEqual({ text: plain, found: [] });
+    }
   });
 });
 

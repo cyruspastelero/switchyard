@@ -29,6 +29,8 @@ export const CLOSE = {
   tryAgainLater: 1013,
 } as const;
 
+const MAX_FRAGMENTS = 1024;
+
 export interface WsClient {
   readonly isOpen: boolean;
   send(text: string): void;
@@ -245,6 +247,8 @@ class Connection implements WsClient {
   }
 
   private collect(fin: boolean, payload: Buffer): boolean {
+    // Empty continuations add no bytes, so the size limit alone would let them pile up without end.
+    if (this.fragments.length >= MAX_FRAGMENTS) return this.fail(CLOSE.tooBig, 'Too many fragments');
     this.fragments.push(payload);
     this.fragmentBytes += payload.length;
     this.inFragmentedMessage = !fin;

@@ -6,7 +6,7 @@ import { completeMission, createMission as engineCreateMission, MissionEngineErr
 import { isTurnEnd } from '../tool-calls.ts';
 import { eventBus } from '../services/event-bus.ts';
 import { parseBody, sendJson, parseQuery } from './utils.ts';
-import { minimizeToolInput, minimizeToolOutput } from '../services/event-privacy.ts';
+import { minimizeToolInput, minimizeToolOutput, redactSecrets } from '../services/event-privacy.ts';
 
 // Track which agents already have auto-created missions (avoid duplicates per session)
 const agentMissionCreated = new Set<string>();
@@ -93,6 +93,9 @@ function autoMission(
       } else if (typeof input.prompt === 'string' && input.prompt.length > 0) {
         candidate = input.prompt.trim();
       }
+
+      // The raw prompt can hold credentials, and a title is shown and kept: redact before it is cut.
+      candidate = redactSecrets(candidate.slice(0, 400)).text;
 
       // Filter out titles that look like commands, paths, or junk
       if (candidate.length >= 10 && !looksLikeJunk(candidate)) {

@@ -14,6 +14,8 @@ export interface ServiceOptions {
   readonly workingDirectory: string;
   readonly logPath: string;
   readonly pathEnv: string;
+  /** Switchyard's own settings, copied so the service uses the same data folder and limits as the shell that installed it. */
+  readonly environment?: Readonly<Record<string, string>>;
   readonly uid: number;
   readonly platform: NodeJS.Platform;
   /** Runs `launchctl <args>`; throws when launchctl fails. */
@@ -34,6 +36,18 @@ function servicePath(): string {
   return [path.dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':');
 }
 
+const SERVICE_SETTINGS = ['SWITCHYARD_DATA_DIR', 'SWITCHYARD_CLAUDE_HOME', 'SWITCHYARD_EVENT_RETENTION_DAYS', 'SWITCHYARD_COST_PER_TOOL_CALL'] as const;
+
+/** The Switchyard settings in `env` that the server reads. Nothing else from the shell reaches the service. */
+export function serviceEnvironment(env: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  const kept: Record<string, string> = {};
+  for (const name of SERVICE_SETTINGS) {
+    const value = env[name];
+    if (value) kept[name] = name === 'SWITCHYARD_DATA_DIR' || name === 'SWITCHYARD_CLAUDE_HOME' ? path.resolve(value) : value;
+  }
+  return kept;
+}
+
 /** Options for this machine: the same node binary, loader flags and entry script that are running now. */
 export function defaultServiceOptions(port: number): ServiceOptions {
   const entry = path.resolve(process.argv[1]);
@@ -44,6 +58,7 @@ export function defaultServiceOptions(port: number): ServiceOptions {
     workingDirectory: path.resolve(import.meta.dirname, '..'),
     logPath: path.join(resolveDataDir(), 'server.log'),
     pathEnv: servicePath(),
+    environment: serviceEnvironment(process.env),
     uid: os.userInfo().uid,
     platform: process.platform,
     launchctl: (args) => {
@@ -59,6 +74,8 @@ function xml(value: string): string {
 
 export function buildServicePlist(opts: ServiceOptions): string {
   const args = opts.programArguments.map((a) => `    <string>${xml(a)}</string>`).join('\n');
+  const settings = Object.entries(opts.environment ?? {})
+    .map(([name, value]) => `\n    <key>${xml(name)}</key><string>${xml(value)}</string>`).join('');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -71,7 +88,7 @@ ${args}
   <key>WorkingDirectory</key><string>${xml(opts.workingDirectory)}</string>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>PATH</key><string>${xml(opts.pathEnv)}</string>
+    <key>PATH</key><string>${xml(opts.pathEnv)}</string>${settings}
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

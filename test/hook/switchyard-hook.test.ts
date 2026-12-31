@@ -226,3 +226,11 @@ describe('hook — resilience', () => {
     expect(typeof stderr).toBe('string');
   });
 });
+
+describe('hook server address', () => {
+  it('defaults_to_the_ipv4_loopback_the_server_binds_not_a_name_that_may_resolve_elsewhere', async () => {
+    const { readFileSync } = await import('node:fs');
+    const source = readFileSync(HOOK_SCRIPT, 'utf8');
+    expect(source).toMatch(/const SERVER_HOST = [^\n]*\|\| '127\.0\.0\.1';/);
+  });
+});

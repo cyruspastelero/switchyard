@@ -20,7 +20,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 
-const SERVER_HOST = process.env.SWITCHYARD_HOST || process.env.CLAUDE_MC_HOST || 'localhost';
+const SERVER_HOST = process.env.SWITCHYARD_HOST || process.env.CLAUDE_MC_HOST || '127.0.0.1'; // the server binds IPv4 loopback; `localhost` can resolve to ::1, where another process may listen
 const SERVER_PORT = parseInt(process.env.SWITCHYARD_PORT || process.env.CLAUDE_MC_PORT || '4280', 10);
 const TIMEOUT_MS = 2000;
 
