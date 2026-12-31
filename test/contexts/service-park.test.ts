@@ -89,6 +89,22 @@ describe('park and restore are idempotent', () => {
     expect(openWindows(svc, before)).toHaveLength(1);
   });
 
+  it('parking_again_keeps_tabs_a_restore_never_reopened', async () => {
+    const svc = new ContextsService({ db, listAgents: getAgents, signals, autoContextWindowMs: Infinity });
+    const topic = await parkedTopic(svc);
+    await svc.applySnapshot({ windows: [] });
+    svc.restore(topic.id); // the app quit before it ran the open
+    await svc.applySnapshot({ windows: [chrome('w3', 'https://b.com/new')] });
+    svc.assign('w3', topic.id);
+    svc.park(topic.id);
+    expect(svc.store.listParked(topic.id).map((row) => row.urls[0]).sort()).toEqual(['https://a.com/one', 'https://b.com/new']);
+    await svc.applySnapshot({ windows: [] });
+    svc.restore(topic.id);
+    await svc.applySnapshot({ windows: [] });
+    svc.park(topic.id); // nothing is open: the saved tabs are the only copy
+    expect(svc.store.listParked(topic.id)).toHaveLength(2);
+  });
+
   it('restoring_a_context_that_is_not_parked_reopens_nothing', async () => {
     const svc = new ContextsService({ db, listAgents: getAgents, signals, autoContextWindowMs: Infinity });
     const topic = await parkedTopic(svc);

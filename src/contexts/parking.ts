@@ -14,6 +14,16 @@ export function parkedCountsOf(rows: readonly ContextRow[], counts: ReadonlyMap<
   return new Map([...counts].filter(([id]) => parked.has(id)));
 }
 
+/**
+ * Saved windows a restore never reopened (the app quit, or the open failed). They are the only copy of those
+ * tabs, so the next park keeps them. A row with a tab that is open again was restored and is saved afresh.
+ */
+export function unopenedRows(previous: readonly ParkedInput[], saved: readonly ParkedInput[]): readonly ParkedInput[] {
+  const open = new Set(saved.flatMap((w) => w.urls));
+  return previous.filter((row) => !row.urls.some((url) => open.has(url)))
+    .map(({ browser, name, urls }) => ({ browser, name, urls }));
+}
+
 /** The context's browser windows and what to save for each before they close. */
 export function windowsToPark(
   windows: readonly SnapshotWindow[],

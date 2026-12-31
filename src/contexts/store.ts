@@ -370,8 +370,8 @@ export function createContextStore(db: Db) {
     },
 
     /**
-     * Replaces the context's saved windows in one transaction, so rows left by a restore the app never acked
-     * are not reopened twice. Callers close windows only after this returns.
+     * Replaces the context's saved windows in one transaction. The caller passes along rows a restore never
+     * reopened (see unopenedRows), so nothing is reopened twice or lost. Callers close windows only after this returns.
      */
     saveParked(contextId: string, windows: readonly ParkedInput[], at: string): readonly number[] {
       return db.transaction(() => {
