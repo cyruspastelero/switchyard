@@ -12,7 +12,7 @@ Switchyard runs on your Mac. The menu bar app reads open windows and moves them 
 
 ## Install
 
-You need **macOS 14 or later** on Apple silicon or Intel and **[Node.js](https://nodejs.org/) 22.18 or later**. Claude Code is optional.
+You need **macOS 14 or later** on Apple silicon or Intel and **[Node.js](https://nodejs.org/) 22.18 or later** (22 or 24 and up; not 23). Claude Code is optional.
 
 **First open on macOS.** Switchyard is signed with Developer ID but hasn’t been notarized by Apple. If macOS blocks the app and you trust this download, try opening it once, then follow [Apple’s instructions for Open Anyway](https://support.apple.com/en-us/102445) in System Settings → Privacy & Security.
 

@@ -18,7 +18,14 @@ export interface Statement {
 
 type Bindings = Parameters<StatementSync['run']>;
 
+/** Node 23.0 to 23.10 ship `node:sqlite` without this method; say which Node to use instead of a bare TypeError. */
+export function requireUnknownNamedParameters(statement: { setAllowUnknownNamedParameters?: unknown }): void {
+  if (typeof statement.setAllowUnknownNamedParameters === 'function') return;
+  throw new Error(`Switchyard needs Node.js 22.18 or newer, and not 23 (this is ${process.version}). Install Node 22 or Node 24 and later.`);
+}
+
 function wrap(statement: StatementSync): Statement {
+  requireUnknownNamedParameters(statement);
   // Statements accept objects that carry more fields than the SQL names (a full row for a partial INSERT).
   statement.setAllowUnknownNamedParameters(true);
   return {
