@@ -119,6 +119,15 @@ describe('learnPattern', () => {
     expect(learnPattern('https://docs.google.com/document/d/DOCID/edit')).toBe('docs.google.com/document/d/docid');
     expect(learnPattern('http://127.0.0.1:3000/admin/users')).toBe('localhost:3000');
   });
+  it('a_google_account_number_in_the_path_is_not_part_of_the_document', () => {
+    expect(learnPattern('https://docs.google.com/document/u/0/d/DOCID/edit')).toBe('docs.google.com/document/d/docid');
+    expect(learnPattern('https://docs.google.com/spreadsheets/u/1/')).toBeNull();
+    // A rule learned before this was understood covered every document of that account: it is now too broad to use.
+    expect(ruleIsSpecific('docs.google.com/document/u/0')).toBe(false);
+    const contexts = [{ id: 'a', name: 'a', folder: null, patterns: ['docs.google.com/document/d/docid'] }];
+    expect(matchUrl('https://docs.google.com/document/u/2/d/DOCID/edit', contexts)).toBe('a');
+    expect(matchUrl('https://docs.google.com/document/u/2/d/OTHER/edit', contexts)).toBeNull();
+  });
   it('an_owner_wide_rule_already_stored_is_recognised_as_too_broad', () => {
     expect(ruleIsSpecific('github.com/cyrus')).toBe(false);
     expect(ruleIsSpecific('github.com/cyrus/tala')).toBe(true);
