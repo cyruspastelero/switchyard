@@ -128,6 +128,8 @@ const readsInFlight = new Map<string, Promise<FileState | null>>();
 
 const READ_CHUNK_BYTES = 1024 * 1024;
 const NEWLINE = 0x0a;
+const READ_TOGETHER = 8;
+const USAGE_KEY = Buffer.from('"usage"');
 
 function emptyTotals(): Totals {
   return {
@@ -209,14 +211,18 @@ async function readLines(filePath: string, from: number, to: number, entries: Us
     let position = from;
     let carry = Buffer.alloc(0);
     while (position < to) {
-      const chunk = Buffer.alloc(Math.min(READ_CHUNK_BYTES, to - position));
+      const chunk = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, to - position)); // only the bytes read are used
       const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
       if (bytesRead === 0) break;
       position += bytesRead;
       const data = carry.length > 0 ? Buffer.concat([carry, chunk.subarray(0, bytesRead)]) : chunk.subarray(0, bytesRead);
       let lineStart = 0;
+      // Most lines are tool output with no usage block: they are skipped without decoding or parsing.
+      // `usageAt` is the next usage key at or after the current line, so the chunk is searched only once.
+      let usageAt = data.indexOf(USAGE_KEY);
       for (let end = data.indexOf(NEWLINE); end !== -1; end = data.indexOf(NEWLINE, lineStart)) {
-        if (end - lineStart >= 10) {
+        if (usageAt !== -1 && usageAt < lineStart) usageAt = data.indexOf(USAGE_KEY, lineStart);
+        if (end - lineStart >= 10 && usageAt !== -1 && usageAt < end) {
           const entry = parseLine(data.toString('utf8', lineStart, end));
           if (entry) readUsage(entries, seen, entry);
         }
@@ -438,12 +444,17 @@ export async function scanSessions(hoursBack = 0, projectFilter?: string): Promi
   const buckets: Buckets = { days: new Map(), models: new Map(), all: emptyTotals() };
   const totals = new Map<string, Totals>();
   const counted = new Set<string>();
-  for (const { sessionId, filePath } of files) {
-    const state = await refreshFileOnce(filePath);
-    if (!state) continue;
-    const session = totals.get(sessionId) ?? emptyTotals();
-    totals.set(sessionId, session);
-    summarize(sessionId, session, state.entries, since, buckets, counted);
+  // A few logs are read at a time: subagent logs make this gigabytes on a first scan, and the disk is the limit.
+  for (let start = 0; start < files.length; start += READ_TOGETHER) {
+    const batch = files.slice(start, start + READ_TOGETHER);
+    const states = await Promise.all(batch.map((file) => refreshFileOnce(file.filePath)));
+    for (const [index, state] of states.entries()) {
+      if (!state) continue;
+      const { sessionId } = batch[index];
+      const session = totals.get(sessionId) ?? emptyTotals();
+      totals.set(sessionId, session);
+      summarize(sessionId, session, state.entries, since, buckets, counted);
+    }
   }
   const sessions: SessionTokenUsage[] = [];
   for (const [sessionId, session] of totals) {
