@@ -121,6 +121,24 @@ describe('hook — event posting', () => {
     expect(agents.find((a: { id: string }) => a.id === 'hook-result:main')?.cwd).toBe(tmpDir);
   });
 
+  it('a_write_larger_than_the_servers_body_limit_is_still_recorded_with_its_line_count', async () => {
+    await runHook(JSON.stringify({
+      session_id: 'hook-big', hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: tmpDir,
+      tool_input: { file_path: '/tmp/big.txt', content: ('x'.repeat(99) + '\n').repeat(20_000) }, // 2 MB
+    }));
+    const events = await (await f(BASE + '/api/events?agent_id=hook-big%3Amain')).json();
+    expect(JSON.parse(events[0].tool_input)).toEqual({ file_path: '/tmp/big.txt', added_lines: 20_001 });
+  });
+
+  it('an_edit_keeps_its_line_counts_and_short_fields_unchanged', async () => {
+    await runHook(JSON.stringify({
+      session_id: 'hook-edit', hook_event_name: 'PreToolUse', tool_name: 'Edit', cwd: tmpDir,
+      tool_input: { file_path: '/tmp/a.ts', old_string: 'a\nb', new_string: 'a\nb\nc' },
+    }));
+    const events = await (await f(BASE + '/api/events?agent_id=hook-edit%3Amain')).json();
+    expect(JSON.parse(events[0].tool_input)).toEqual({ file_path: '/tmp/a.ts', removed_lines: 2, added_lines: 3 });
+  });
+
   it('reports_a_tool_failure_without_a_tool_response', async () => {
     await runHook(JSON.stringify({
       session_id: 'hook-failed', hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', error: 'Command failed',
