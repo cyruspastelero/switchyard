@@ -3,6 +3,7 @@
  *
  * Claude Code writes session transcripts to:
  *   ~/.claude/projects/{path-hash}/{session-id}.jsonl
+ *   ~/.claude/projects/{path-hash}/{session-id}/subagents/.../agent-{id}.jsonl   (its subagents)
  *
  * Each assistant message contains a `usage` block with actual token counts
  * and model information for estimating costs at standard API rates.
@@ -89,6 +90,8 @@ interface TokenSummary {
 
 /** Cache only the timestamp, model and metering numbers. A session may span several periods and models. */
 interface UsageEntry {
+  /** The API response this usage belongs to, when the log names it. One response spans several lines. */
+  readonly key: string | null;
   readonly timestamp: string;
   readonly model: string;
   readonly inputTokens: number;
@@ -125,6 +128,8 @@ const readsInFlight = new Map<string, Promise<FileState | null>>();
 
 const READ_CHUNK_BYTES = 1024 * 1024;
 const NEWLINE = 0x0a;
+const READ_TOGETHER = 8;
+const USAGE_KEY = Buffer.from('"usage"');
 
 function emptyTotals(): Totals {
   return {
@@ -152,10 +157,14 @@ function tokens(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : NaN;
 }
 
-function readUsage(entries: UsageEntry[], entry: Record<string, unknown>): void {
+function readUsage(entries: UsageEntry[], seen: Set<string>, entry: Record<string, unknown>): void {
   if (entry.type !== 'assistant' || typeof entry.timestamp !== 'string') return;
   const time = Date.parse(entry.timestamp);
   const message = record(entry.message);
+  // Claude Code writes one line per content block and each repeats the response's usage: count it once.
+  const key = typeof message?.id === 'string' && message.id
+    ? `${message.id}:${typeof entry.requestId === 'string' ? entry.requestId : ''}` : null;
+  if (key !== null && seen.has(key)) return;
   const usage = record(message?.usage);
   const model = message?.model ?? 'unknown';
   if (!usage || !Number.isFinite(time) || typeof model !== 'string' || !model || model.length > 200) return;
@@ -170,8 +179,9 @@ function readUsage(entries: UsageEntry[], entry: Record<string, unknown>): void 
   const [input, read] = rates(model, prompt);
   // Output costs 5x input. Five-minute cache writes cost 1.25x and one-hour writes 2x.
   const billable = inputTokens + outputTokens * 5 + (cacheCreationTokens - longWrites) * 1.25 + longWrites * 2;
+  if (key !== null) seen.add(key);
   entries.push({
-    timestamp: new Date(time).toISOString(), model, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens,
+    key, timestamp: new Date(time).toISOString(), model, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens,
     cost: (billable * input + cacheReadTokens * read) / 1_000_000,
   });
 }
@@ -195,22 +205,26 @@ function addUsage(totals: Totals, entry: UsageEntry): void {
  * Streams bytes [from, to) of the file into `entries` in chunks, so no file is too big to read.
  * Returns the offset just past the last line consumed.
  */
-async function readLines(filePath: string, from: number, to: number, entries: UsageEntry[]): Promise<number> {
+async function readLines(filePath: string, from: number, to: number, entries: UsageEntry[], seen: Set<string>): Promise<number> {
   const handle = await open(filePath, 'r');
   try {
     let position = from;
     let carry = Buffer.alloc(0);
     while (position < to) {
-      const chunk = Buffer.alloc(Math.min(READ_CHUNK_BYTES, to - position));
+      const chunk = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, to - position)); // only the bytes read are used
       const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
       if (bytesRead === 0) break;
       position += bytesRead;
       const data = carry.length > 0 ? Buffer.concat([carry, chunk.subarray(0, bytesRead)]) : chunk.subarray(0, bytesRead);
       let lineStart = 0;
+      // Most lines are tool output with no usage block: they are skipped without decoding or parsing.
+      // `usageAt` is the next usage key at or after the current line, so the chunk is searched only once.
+      let usageAt = data.indexOf(USAGE_KEY);
       for (let end = data.indexOf(NEWLINE); end !== -1; end = data.indexOf(NEWLINE, lineStart)) {
-        if (end - lineStart >= 10) {
+        if (usageAt !== -1 && usageAt < lineStart) usageAt = data.indexOf(USAGE_KEY, lineStart);
+        if (end - lineStart >= 10 && usageAt !== -1 && usageAt < end) {
           const entry = parseLine(data.toString('utf8', lineStart, end));
-          if (entry) readUsage(entries, entry);
+          if (entry) readUsage(entries, seen, entry);
         }
         lineStart = end + 1;
       }
@@ -219,7 +233,7 @@ async function readLines(filePath: string, from: number, to: number, entries: Us
     // A last line with no newline yet counts only once it is complete JSON; otherwise it is re-read next time.
     const last = carry.length > 0 ? parseLine(carry.toString('utf8')) : null;
     if (last) {
-      readUsage(entries, last);
+      readUsage(entries, seen, last);
       return position;
     }
     return position - carry.length;
@@ -242,9 +256,11 @@ async function refreshFile(filePath: string): Promise<FileState | null> {
   // Grown in place: read only the new bytes. Anything else (new, shrunk, replaced) starts over.
   const appended = previous !== undefined && previous.ino === info.ino && info.size > previous.size;
   const added: UsageEntry[] = [];
+  const seen = new Set<string>();
+  if (appended) for (const entry of previous.entries) if (entry.key !== null) seen.add(entry.key);
   let offset: number;
   try {
-    offset = await readLines(filePath, appended ? previous.offset : 0, info.size, added);
+    offset = await readLines(filePath, appended ? previous.offset : 0, info.size, added, seen);
   } catch (err) {
     console.warn(JSON.stringify({ level: 'warn', operation: 'read_session_log', code: (err as NodeJS.ErrnoException).code }));
     return previous ?? null;
@@ -328,7 +344,18 @@ interface SessionFile {
   readonly filePath: string;
 }
 
-/** Every session log with its session id, optionally limited to one project folder. */
+/** Every `.jsonl` under a session's `subagents` folder, however deep (workflows nest theirs). */
+async function listSubagentLogs(dir: string, depth = 0): Promise<string[]> {
+  if (depth > 4) return [];
+  const found: string[] = [];
+  for (const name of await listDir(dir)) {
+    if (name.endsWith('.jsonl')) found.push(join(dir, name));
+    else found.push(...await listSubagentLogs(join(dir, name), depth + 1));
+  }
+  return found;
+}
+
+/** Every session log with its session id, optionally limited to one project folder. Subagent logs carry their parent's id. */
 async function listSessionFiles(projectFilter?: string): Promise<SessionFile[]> {
   let projectDirs = await listDir(CLAUDE_DIR);
   if (projectFilter) projectDirs = projectDirs.filter((d) => d === projectFilter);
@@ -336,8 +363,13 @@ async function listSessionFiles(projectFilter?: string): Promise<SessionFile[]> 
   for (const projectDir of projectDirs) {
     const projectPath = join(CLAUDE_DIR, projectDir);
     for (const file of await listDir(projectPath)) {
-      if (!file.endsWith('.jsonl')) continue;
-      found.push({ sessionId: file.slice(0, -'.jsonl'.length), filePath: join(projectPath, file) });
+      if (file.endsWith('.jsonl')) {
+        found.push({ sessionId: file.slice(0, -'.jsonl'.length), filePath: join(projectPath, file) });
+        continue;
+      }
+      for (const filePath of await listSubagentLogs(join(projectPath, file, 'subagents'))) {
+        found.push({ sessionId: file, filePath });
+      }
     }
   }
   return found;
@@ -349,10 +381,15 @@ interface Buckets {
   readonly all: Totals;
 }
 
-function summarize(sessionId: string, entries: readonly UsageEntry[], since: string, buckets: Buckets) {
-  const session = emptyTotals();
+/** Adds one log's entries to its session's totals. `counted` holds responses already seen in another log. */
+function summarize(sessionId: string, session: Totals, entries: readonly UsageEntry[], since: string, buckets: Buckets, counted: Set<string>): void {
   for (const entry of entries) {
     if (entry.timestamp < since) continue;
+    // A resumed session copies its history into a new log.
+    if (entry.key !== null) {
+      if (counted.has(entry.key)) continue;
+      counted.add(entry.key);
+    }
     const date = entry.timestamp.slice(0, 10);
     const day = buckets.days.get(date) ?? { ...emptyTotals(), ids: new Set<string>() };
     const model = buckets.models.get(entry.model) ?? emptyTotals();
@@ -364,7 +401,6 @@ function summarize(sessionId: string, entries: readonly UsageEntry[], since: str
     buckets.days.set(date, day);
     buckets.models.set(entry.model, model);
   }
-  return session.messageCount ? toUsage(sessionId, session) : null;
 }
 
 function breakdown(t: Totals) {
@@ -405,13 +441,26 @@ export async function scanSessions(hoursBack = 0, projectFilter?: string): Promi
     const present = new Set(files.map((f) => f.filePath));
     for (const cached of fileStates.keys()) if (!present.has(cached)) fileStates.delete(cached);
   }
-  const sessions: SessionTokenUsage[] = [];
   const buckets: Buckets = { days: new Map(), models: new Map(), all: emptyTotals() };
-  for (const { sessionId, filePath } of files) {
-    const state = await refreshFileOnce(filePath);
-    if (!state) continue;
-    const usage = summarize(sessionId, state.entries, since, buckets);
-    if (usage) sessions.push(activeIds.has(sessionId) ? { ...usage, isActive: true } : usage);
+  const totals = new Map<string, Totals>();
+  const counted = new Set<string>();
+  // A few logs are read at a time: subagent logs make this gigabytes on a first scan, and the disk is the limit.
+  for (let start = 0; start < files.length; start += READ_TOGETHER) {
+    const batch = files.slice(start, start + READ_TOGETHER);
+    const states = await Promise.all(batch.map((file) => refreshFileOnce(file.filePath)));
+    for (const [index, state] of states.entries()) {
+      if (!state) continue;
+      const { sessionId } = batch[index];
+      const session = totals.get(sessionId) ?? emptyTotals();
+      totals.set(sessionId, session);
+      summarize(sessionId, session, state.entries, since, buckets, counted);
+    }
+  }
+  const sessions: SessionTokenUsage[] = [];
+  for (const [sessionId, session] of totals) {
+    if (!session.messageCount) continue;
+    const usage = toUsage(sessionId, session);
+    sessions.push(activeIds.has(sessionId) ? { ...usage, isActive: true } : usage);
   }
   sessions.sort((a, b) => b.lastTimestamp.localeCompare(a.lastTimestamp));
   return summary(sessions, buckets);

@@ -37,6 +37,12 @@ enum TerminalTabs {
         return own.count == 1 ? own[0] : nil
     }
 
+    /// Whether the tab left its window. Two tabs can share a title, so the source bar may still hold the title
+    /// afterwards: it having one tab fewer is proof enough.
+    static func pulledOut(barsBefore: Int, barsAfter: Int, sourceBefore: Int, sourceAfter: Int) -> Bool {
+        barsAfter < barsBefore || sourceAfter < sourceBefore
+    }
+
     /// The source bar's tabs once `ref` has been pulled out of it.
     static func remaining(_ titles: [String], after ref: TabRefDTO) -> [String] {
         guard let index = buttonIndex(for: ref, in: titles) else { return titles }

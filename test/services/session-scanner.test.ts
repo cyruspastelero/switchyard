@@ -160,3 +160,48 @@ it('applies_distinct_rates_to_recent_and_legacy_models', async () => {
   const usage = await scanSessions(0, 'tiers');
   expect(usage.models.map((m) => m.cost)).toEqual([0.015, 0.008, 0.004, 0.002, 0.0001]);
 });
+
+describe('one count per API response', () => {
+  function response(id: string, input: number): string {
+    return JSON.stringify({
+      type: 'assistant', timestamp: '2026-11-23T10:00:00.000Z', requestId: `req_${id}`,
+      message: { id: `msg_${id}`, model: 'claude-sonnet-4-5', usage: { input_tokens: input, output_tokens: 1 } },
+    }) + '\n';
+  }
+
+  it('a_response_written_as_several_lines_is_counted_once', async () => {
+    // Claude Code writes one line per content block, each repeating the response's usage.
+    fs.writeFileSync(session('dup'), response('1', 100) + response('1', 100) + response('1', 100) + response('2', 50));
+    const dup = await usageOf('dup');
+    expect(dup.inputTokens).toBe(150);
+    expect(dup.messageCount).toBe(2);
+  });
+
+  it('a_repeated_line_appended_later_is_still_counted_once', async () => {
+    fs.writeFileSync(session('dup-append'), response('3', 100));
+    await scanSessions();
+    fs.appendFileSync(session('dup-append'), response('3', 100) + response('4', 7));
+    expect((await usageOf('dup-append')).inputTokens).toBe(107);
+  });
+
+  it('history_copied_into_a_resumed_session_is_not_counted_twice', async () => {
+    fs.writeFileSync(session('first'), response('5', 100));
+    fs.writeFileSync(session('resumed'), response('5', 100) + response('6', 20));
+    const { sessions } = await scanSessions();
+    const total = ['first', 'resumed'].reduce((sum, id) => sum + (sessions.find((s) => s.sessionId === id)?.inputTokens ?? 0), 0);
+    expect(total).toBe(120);
+  });
+
+  it('subagent_logs_count_toward_their_parent_session', async () => {
+    fs.writeFileSync(session('parent'), response('7', 100));
+    const nested = path.join(projectDir, 'parent', 'subagents', 'workflows', 'wf_1');
+    fs.mkdirSync(nested, { recursive: true });
+    fs.writeFileSync(path.join(projectDir, 'parent', 'subagents', 'agent-a.jsonl'), response('8', 30));
+    fs.writeFileSync(path.join(nested, 'agent-b.jsonl'), response('9', 5));
+    const summary = await scanSessions();
+    const parents = summary.sessions.filter((s) => s.sessionId === 'parent');
+    expect(parents.length).toBe(1);
+    expect(parents[0].inputTokens).toBe(135);
+    expect(parents[0].messageCount).toBe(3);
+  });
+});

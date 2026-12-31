@@ -63,6 +63,12 @@ function splitPort(host: string): [string, string | null] {
   return m ? [m[1], m[2] ?? null] : [host, null];
 }
 
+/** Google puts the signed-in account in the path ("/document/u/0/d/<id>"); it says nothing about which document. */
+function withoutAccount(host: string, segments: readonly string[]): readonly string[] {
+  if (host !== 'docs.google.com') return segments;
+  return segments.filter((s, i) => !(s === 'u' && /^\d+$/.test(segments[i + 1] ?? '')) && !(/^\d+$/.test(s) && segments[i - 1] === 'u'));
+}
+
 function normalizeUrl(raw: string): Normalized | null {
   let url: URL;
   try {
@@ -71,14 +77,15 @@ function normalizeUrl(raw: string): Normalized | null {
     return null;
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-  const segments = url.pathname.split('/').filter(Boolean).map((s) => s.toLowerCase());
-  return { host: normalizeHost(url.host), segments };
+  const host = normalizeHost(url.host);
+  return { host, segments: withoutAccount(host, url.pathname.split('/').filter(Boolean).map((s) => s.toLowerCase())) };
 }
 
 function normalizePattern(pattern: string): Normalized | null {
   const [host, ...rest] = pattern.split('/').filter((s) => s.length > 0);
   if (!host) return null;
-  return { host: normalizeHost(host), segments: rest.map((s) => s.toLowerCase()) };
+  const normal = normalizeHost(host);
+  return { host: normal, segments: withoutAccount(normal, rest.map((s) => s.toLowerCase())) };
 }
 
 function patternMatches(pattern: Normalized, url: Normalized): boolean {

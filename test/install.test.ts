@@ -95,6 +95,16 @@ describe('install', () => {
     expect(fs.readFileSync(settingsPath + '.backup', 'utf-8')).toBe(before);
   });
 
+  it('a_symlinked_settings_file_stays_a_link_and_its_target_is_updated', () => {
+    const target = path.join(dir, 'dotfiles', 'settings.json');
+    fs.mkdirSync(path.dirname(target));
+    fs.writeFileSync(target, '{}');
+    fs.symlinkSync(target, settingsPath);
+    installHooks(settingsPath);
+    expect(fs.lstatSync(settingsPath).isSymbolicLink()).toBe(true);
+    expect(Object.keys((JSON.parse(fs.readFileSync(target, 'utf-8')) as ClaudeSettings).hooks ?? {}).length).toBeGreaterThan(0);
+  });
+
   it('settings_write_keeps_the_file_mode_and_leaves_no_temp_file', () => {
     fs.writeFileSync(settingsPath, '{}', { mode: 0o600 });
     fs.chmodSync(settingsPath, 0o600);

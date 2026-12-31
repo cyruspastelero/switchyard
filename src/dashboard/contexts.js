@@ -156,6 +156,7 @@
       // An action may answer with its own words and one follow-up button (Go, Undo).
       st.notice = (res && res.notice) || logic.doneText(key.split(':')[0], name);
       st.followUp = (res && res.followUp) || null;
+      clearTimeout(noticeTimer); // an earlier action may have finished while this one ran
       noticeTimer = setTimeout(function () { st.notice = ''; st.followUp = null; feedback(st.data); }, st.followUp ? 20000 : 4000);
     }).catch(function (err) {
       failed = true;
@@ -299,7 +300,7 @@
 
   // editing(on) holds re-renders while a window is dragged, the way an open picker does.
   var uiDeps = { render: render, undoMove: undoMove, moveResult: moveResult, h: h, add: add, button: button, act: act, request: request, busy: st.busy, appIcon: appIcon, dot: dot, isSystemWindow: isSystemWindow, data: function () { return st.data; },
-    editing: function (on) { st.picking = on ? 'drag' : null; if (!on && st.dirty) endEdit(); } };
+    editing: function (on) { st.picking = on ? 'drag' : null; if (!on && st.dirty && !isEditing()) endEdit(); } };
   var organizer = window.MCOrganizer ? window.MCOrganizer(uiDeps) : null;
   var dragUi = uiDeps.drag = window.MCDragDrop ? window.MCDragDrop(uiDeps) : null;
   var newContextUi = window.MCNewContext ? window.MCNewContext(uiDeps) : null;
@@ -770,6 +771,7 @@
       pollTimer = setInterval(function () { if (!document.hidden && !isEditing()) load(); }, 30000);
     } else {
       fetchUsage();
+      if (typeof scrollTimelineToBottom === 'function') scrollTimelineToBottom(); // it could not scroll while hidden
     }
   }
 

@@ -145,6 +145,17 @@ describe('auto-mission creation', () => {
     expect(created.status).toBe('active');
   });
 
+  it('a_secret_in_a_subagent_prompt_never_becomes_a_mission_title', async () => {
+    const key = 'sk-' + 'abcdefghijklmnopqrstuvwxyz012345';
+    await post('/api/events', {
+      session_id: 'auto-secret-sess', agent_id: 'main', event_type: 'subagent_start',
+      tool_input: { prompt: `Use API key ${key} to test the billing flow` },
+    });
+    const missions = await (await f(`${BASE}/api/missions`)).json();
+    expect(missions.some((m: any) => m.title.includes(key))).toBe(false);
+    expect(missions.some((m: any) => m.title.includes('to test the billing flow'))).toBe(true);
+  });
+
   it('auto-completes the mission when a Stop event arrives', async () => {
     // First event creates an active mission
     await post('/api/events', {

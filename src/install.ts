@@ -56,7 +56,9 @@ function readSettings(settingsPath: string): ClaudeSettings {
 }
 
 /** Writes to a temp file in the same folder, then renames it over the settings, so a crash never leaves half a file. */
-function writeSettings(settingsPath: string, settings: ClaudeSettings): void {
+function writeSettings(givenPath: string, settings: ClaudeSettings): void {
+  // A settings file linked from a dotfiles folder stays a link: write the file it points at.
+  const settingsPath = fs.existsSync(givenPath) ? fs.realpathSync(givenPath) : givenPath;
   const dir = path.dirname(settingsPath);
   fs.mkdirSync(dir, { recursive: true });
   let mode = 0o600;

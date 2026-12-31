@@ -22,6 +22,12 @@ const SECRET_RULES: readonly SecretRule[] = [
   { name: 'JWT', pattern: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, replace: mark('JWT') },
   { name: 'auth header', pattern: /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}/gi, replace: `$1 ${mark('auth header')}` },
   { name: 'URL password', pattern: /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi, replace: `$1${mark('URL password')}@` },
+  { name: 'user password', pattern: /((?:^|\s)(?:-u|--user)[\s=]+["']?[^\s:"'@/]+:)(?!\[REDACTED)(?=[^\s"']*[A-Za-z])[^\s"'@]{4,}/g, replace: `$1${mark('user password')}` },
+  {
+    name: 'secret flag',
+    pattern: /(--?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)\s+["']?)(?!\[REDACTED|--?[A-Za-z])[^\s"'&;,]{6,}/gi,
+    replace: `$1${mark('secret value')}`,
+  },
   {
     name: 'secret value',
     pattern: /\b([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)[A-Za-z0-9_.-]*["']?\s*[:=]\s*["']?)(?!\[REDACTED)[^\s"'&;,]{6,}/gi,

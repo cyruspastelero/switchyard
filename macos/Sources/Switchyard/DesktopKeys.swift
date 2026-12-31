@@ -104,31 +104,46 @@ final class HotKeyLease: @unchecked Sendable {
     func acquire(_ numbers: [Int]) throws -> [Int: DesktopShortcut] {
         var shortcuts: [Int: DesktopShortcut] = [:]
         var changed = false
-        lock.lock(); holders += 1; lock.unlock()
+        // The lock is held across each check and change, so a release in another thread cannot turn off a
+        // shortcut this holder has just found on.
+        lock.lock()
+        holders += 1
         for n in Set(numbers) {
-            guard let s = DesktopKeys.shortcut(for: n) else { release(); throw DesktopError.noShortcut(n) }
+            guard let s = DesktopKeys.shortcut(for: n) else {
+                holders = max(0, holders - 1)
+                if holders == 0 { turnOffLocked() }
+                lock.unlock()
+                throw DesktopError.noShortcut(n)
+            }
             shortcuts[n] = s
             if !DesktopKeys.isEnabled(s.hotKeyId) {
-                lock.lock(); turnedOn.append(s.hotKeyId); let ids = turnedOn; lock.unlock()
-                file.save(ids) // before turning it on, so a crash right after is undone
+                turnedOn.append(s.hotKeyId)
+                file.save(turnedOn) // before turning it on, so a crash right after is undone
                 DesktopKeys.setEnabled(s.hotKeyId, true)
                 changed = true
             }
         }
+        lock.unlock()
         if changed { Thread.sleep(forTimeInterval: CarryDelays.afterHotKeyEnable) }
         return shortcuts
     }
 
     func release() {
-        lock.lock()
+        lock.lock(); defer { lock.unlock() }
         holders = max(0, holders - 1)
-        let last = holders == 0
-        lock.unlock()
-        if last { releaseAll() }
+        if holders == 0 { turnOffLocked() }
     }
 
     func releaseAll() {
-        lock.lock(); let ids = turnedOn; turnedOn = []; holders = 0; lock.unlock()
+        lock.lock(); defer { lock.unlock() }
+        holders = 0
+        turnOffLocked()
+    }
+
+    /// Turns off every shortcut this lease turned on. The caller holds the lock.
+    private func turnOffLocked() {
+        let ids = turnedOn
+        turnedOn = []
         for id in ids where DesktopKeys.isEnabled(id) {
             if !DesktopKeys.setEnabled(id, false) { Log.windows.error("could not turn desktop shortcut \(id, privacy: .public) back off") }
         }

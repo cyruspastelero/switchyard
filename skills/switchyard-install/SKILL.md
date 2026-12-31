@@ -9,7 +9,7 @@ Two ways in. Use the `.dmg` when the user just wants the app; build from source 
 
 ## From the .dmg
 
-1. `node --version` must print v22.18.0 or newer. If not, ask the user to install it (for example `brew install node`); don't change their Node setup yourself.
+1. `node --version` must print v22.18.0 or newer, and not v23 (Node 23 lacks a SQLite call the server needs). If not, ask the user to install it (for example `brew install node`); don't change their Node setup yourself.
 2. The user downloads `Switchyard-<version>.dmg` from https://github.com/cyruspastelero/switchyard/releases, opens it and drags Switchyard to Applications.
 3. Start the server bundled in the app, and add the Claude Code hooks if they use Claude Code:
 
@@ -31,7 +31,7 @@ Run every command from the repository root.
 ## 1. Check the tools
 
 ```bash
-node --version          # needs v22.18.0 or newer
+node --version          # needs v22.18.0 or newer, not v23
 xcode-select -p         # prints a path when Xcode or the Command Line Tools are installed
 swiftc --version
 ```

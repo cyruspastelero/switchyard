@@ -76,13 +76,14 @@ export class WindowMoves {
     return { moves, undoId: this.receipt.id };
   }
 
-  undo(id: string, requireWindow: (key: string) => SnapshotWindow, now: number): WindowMove[] {
+  undo(id: string, findWindow: (key: string) => SnapshotWindow | null, now: number): WindowMove[] {
     const last = this.receipt;
     if (!last || last.id !== id || now >= last.expires) throw new ContextsError(409, 'Undo expired or a newer move took its place.');
     const names = this.store.getNames();
     const moves: WindowMove[] = [];
-    const before = last.before.map((entry) => {
-      const w = requireWindow(entry.key);
+    // A window closed since the move is skipped; the rest still go back.
+    const before = last.before.filter((entry) => findWindow(entry.key) !== null).map((entry) => {
+      const w = findWindow(entry.key)!;
       const desktop = last.sources.get(w.key);
       if (desktop && desktop !== (this.pending.destination(w.key) ?? w.desktop)) moves.push({ windowKey: w.key, desktop });
       // A name typed by the owner, even after the move, always wins.

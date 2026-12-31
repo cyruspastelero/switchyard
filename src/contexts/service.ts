@@ -31,7 +31,7 @@ import { BrowserOpens } from './reopen.ts';
 import { LayoutPresets } from './layouts.ts';
 import { presetSlots, withLayouts } from './layout-plan.ts';
 import { desktopsListView, planDesktopAction, type DesktopAction } from './desktop-admin.ts';
-import { parkedCountsOf, windowsToPark } from './parking.ts';
+import { parkedCountsOf, unopenedRows, windowsToPark } from './parking.ts';
 
 const PALETTE = ['#4f8cff', '#e8833a', '#3fb68b', '#b46bff', '#e5566d', '#d4a72c', '#2fb5c9', '#8c8f99', '#6dbb3f'] as const;
 
@@ -565,9 +565,9 @@ export class ContextsService {
     );
   }
 
+  private readonly findWindow = (key: string): SnapshotWindow | null => { this.requireApp(); return this.snapshot?.windows.find((w) => w.key === key) ?? null; };
   private requireWindow(key: string): SnapshotWindow {
-    this.requireApp();
-    const win = this.snapshot?.windows.find((w) => w.key === key);
+    const win = this.findWindow(key);
     if (!win) throw new ContextsError(404, 'Window not found. It may have closed.');
     return win;
   }
@@ -648,7 +648,7 @@ export class ContextsService {
     const { windows, saved } = windowsToPark(this.snapshot?.windows ?? [], id, this.store.getAssignments(), this.store.getNames());
     this.windowMoves.clear();
     const previous = this.store.listParked(id);
-    const rows = this.store.saveParked(id, saved, new Date(this.now()).toISOString());
+    const rows = this.store.saveParked(id, [...saved, ...unopenedRows(previous, saved)], new Date(this.now()).toISOString());
     this.opens.forget(previous);
     this.store.updateContext(id, { parked: true });
     if (this.activeContextId === id) this.releaseActive();
@@ -664,7 +664,7 @@ export class ContextsService {
 
   /**
    * Reopens saved windows. Saved rows are cleared when already open or after an ack; rows left by an open that
-   * never acked belong to an unparked context, are not reopened, and are replaced by the next park.
+   * never acked belong to an unparked context and are not reopened; the next park keeps those still not open.
    */
   restore(id: string): { restoredWindows: number } {
     const ctx = this.requireContext(id);
@@ -743,7 +743,7 @@ export class ContextsService {
   }
 
   undoMove(undoId: string) {
-    const moves = this.windowMoves.undo(undoId, (key) => this.requireWindow(key), this.now());
+    const moves = this.windowMoves.undo(undoId, this.findWindow, this.now());
     this.afterMove(moves, 'undo');
     return { moving: moves.length > 0 };
   }

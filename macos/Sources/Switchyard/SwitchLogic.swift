@@ -167,6 +167,10 @@ struct SlowApps {
         return wait
     }
 
+    /// A slow app is asked less often, but what it did answer is still the newest list of its windows.
+    /// An empty answer from a slow app is a timeout, not "no windows": the last list stands.
+    static func storesListing(count: Int, slow: Bool) -> Bool { !slow || count > 0 }
+
     mutating func keep(only pids: Set<Int32>) {
         failures = failures.filter { pids.contains($0.key) }
         retryAt = retryAt.filter { pids.contains($0.key) }

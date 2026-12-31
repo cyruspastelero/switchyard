@@ -47,9 +47,17 @@
     /\.gnupg\//, /\.npmrc/, /\.netrc/, /token\.json/,
   ];
 
+  var lastScannedId = 0;
+
+  // History is replayed on every reconnect and a call has a start and a result event: report each call once.
   function scanToolEvent(evt) {
     var input = evt.tool_input;
     if (!input) return;
+    if (typeof isToolCall === 'function' && !isToolCall(evt)) return;
+    if (evt.id) {
+      if (evt.id <= lastScannedId) return;
+      lastScannedId = evt.id;
+    }
     if (typeof input === 'string') {
       try { input = JSON.parse(input); } catch (e) { return; }
     }

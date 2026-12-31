@@ -20,7 +20,7 @@ Switchyard remembers your desktop and layout choices when you switch display set
 |---|---|
 | Agents | Choose Recent (last 24 hours), Idle or All. Select an agent to filter Timeline and Usage. Clear old removes disconnected agents. |
 | Missions | Open a mission to finish it, reopen it or delete it. Clear completed removes finished missions. Clear all includes open missions. |
-| Usage | Choose 24h, 7d, 30d or All. Clear the agent filter for token and model breakdowns across sessions. |
+| Usage | Choose 24h, 7d, 30d or All. Clear the agent filter for token and model breakdowns across sessions. Each API response is counted once, and a session's total includes its subagents. |
 | Timeline | Select an agent to load up to 100 of its recent events. The live list keeps the latest 500 rows. Expand a row to read the recorded input or output. Started, Finished and Failed are stages of a tool call. Switchyard limits and redacts the details it stores. |
 | Instruction | Select an agent, enter a message and choose Send or press Enter. |
 
@@ -72,7 +72,7 @@ For settings with a legacy `MC_` name, the `SWITCHYARD_` value takes precedence.
 | `SWITCHYARD_CLAUDE_HOME` | `~/.claude` | Where the server looks for Claude session logs. |
 | `SWITCHYARD_EVENT_RETENTION_DAYS` | `7` | Days to keep events. Daily totals are kept longer. |
 | `SWITCHYARD_COST_PER_TOOL_CALL` | `0.003` | Cost estimate per tool call when session logs aren't available. |
-| `SWITCHYARD_HOST`, `SWITCHYARD_PORT` | `localhost`, `4280` | Where the hook script sends events. Old names: `CLAUDE_MC_HOST`, `CLAUDE_MC_PORT`. |
+| `SWITCHYARD_HOST`, `SWITCHYARD_PORT` | `127.0.0.1`, `4280` | Where the hook script sends events. Old names: `CLAUDE_MC_HOST`, `CLAUDE_MC_PORT`. |
 | `SWITCHYARD_URL` | `http://127.0.0.1:4280` | Server address the Mac app uses. Must be a loopback address. Old name: `MC_URL`. |
 
 Run `node src/index.ts --help` from your checkout to see the commands or `node src/index.ts --version` to check the version. Both leave your settings alone.
