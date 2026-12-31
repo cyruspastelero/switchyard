@@ -299,6 +299,7 @@ window.MCSetMobileTabName = function (name) {
 function setMobileTab(tabName) {
   mobileActiveTab = tabName;
   if (window.MCContexts) window.MCContexts.setView(tabName === 'contexts' ? 'contexts' : 'overview');
+  mobileActiveTab = tabName; // leaving Contexts names the tab Agents; keep the one that was asked for
 
   // Update tab buttons
   var tabs = document.querySelectorAll('.mobile-tab');
@@ -338,6 +339,7 @@ function setMobileTab(tabName) {
     panels[1].style.display = 'none';
     panels[2].style.display = 'none';
     panels[3].style.display = '';
+    scrollTimelineToBottom(); // it could not scroll while hidden
   }
 }
 
